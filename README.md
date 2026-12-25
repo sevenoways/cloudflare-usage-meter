@@ -1,10 +1,10 @@
-# Cloudflare Usage Meter
+# Cloudflare Usage Meter: Workers usage and cost dashboard
 
-See what your Cloudflare account has used this billing cycle, what it is likely to cost, and how close you are to each limit. It covers **Workers Paid** allowances and **Free plan** limits, and runs as a Worker in your own account.
+Cloudflare Usage Meter is a free, open-source dashboard that shows what your Cloudflare account has used this billing cycle, what it is likely to cost, and how close you are to each limit. It covers **Workers Paid** allowances and **Free plan** limits for Workers, KV, D1, R2 and more, and runs as a Worker in your own account.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/sevenoways/cloudflare-usage-meter)
 
-![Usage Meter showing demo data](./docs/screenshot.png)
+![Cloudflare usage dashboard showing Workers requests, CPU time, logs and KV usage against Workers Paid allowances, with estimated cost (demo data)](./docs/screenshot.png)
 
 ## Install
 
@@ -51,12 +51,42 @@ Not measured: Containers, Workers Logpush, Workers Logs storage, Analytics Engin
 - Cloudflare's analytics can be sampled, so treat costs as estimates. Your invoice is the final figure.
 - The billed-charges panel uses an API that Cloudflare marks as alpha, so it may change.
 
+## Common questions
+
+### How do I check how close I am to the Cloudflare Workers Free plan limits?
+
+Install the dashboard and choose **Free limits**. It compares your usage with each Free plan limit, including the daily ones.
+
+### How much will my Workers Paid bill be this month?
+
+The **Workers Paid** view shows the estimated cost so far (the plan fee plus extra usage) and a projection for the end of the billing cycle. It is an estimate from Cloudflare's analytics, before tax. Your invoice is the final figure.
+
+### Is it free?
+
+The code is free under the MIT licence. You host it yourself in your own Cloudflare account, where its requests count towards your usage like any other Worker's.
+
+### Is my API token safe?
+
+The token only needs read permissions. It is stored as a Worker secret in your account and is never sent to the browser. Sevenoways does not receive it.
+
+### Which Cloudflare products does it measure?
+
+See [What it measures](#what-it-measures), which also lists what is left out.
+
+### Does my copy update itself?
+
+No. The Deploy to Cloudflare button makes your own copy of the code. To update, bring in the changes from the [latest release](https://github.com/sevenoways/cloudflare-usage-meter/releases).
+
 ## Security
 
 - The API token stays in your account as a Worker secret and is never sent to the browser.
 - The dashboard refuses to load any data until a password is set. Changing the password signs everyone out.
 - The Worker only reads. It has no database and sends nothing to anyone but Cloudflare.
 - For more than one person, put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) in front of it.
+
+## Help and feedback
+
+Found a wrong figure, or want something added? [Open an issue](https://github.com/sevenoways/cloudflare-usage-meter/issues/new/choose). Issues are public, so never include your API token or password, and hide account details and domain names.
 
 ## Development
 
@@ -69,4 +99,4 @@ npm test
 
 Made by [Sevenoways Innovations](https://sevenoways.com).
 
-Inspired by [royalsportsdev/cloudflare-usage-dashboard](https://github.com/royalsportsdev/cloudflare-usage-dashboard), which tracks Free plan limits on your own machine. This is a separate codebase. Not affiliated with or endorsed by Cloudflare.
+Not affiliated with or endorsed by Cloudflare.

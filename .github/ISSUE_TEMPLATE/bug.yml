@@ -1,0 +1,32 @@
+name: Something is wrong
+description: A figure looks wrong, a warning will not clear, or the install failed
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        This page is public. **Never post your API token or password**, and hide account IDs,
+        account names, email addresses and domain names in text and screenshots.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where is the problem?
+      options: [Installing, Signing in, Usage figures, Billed by Cloudflare, Domains tab, Something else]
+    validations:
+      required: true
+  - type: dropdown
+    id: plan
+    attributes:
+      label: Your Workers plan
+      options: [Paid, Free, Not sure]
+  - type: textarea
+    id: details
+    attributes:
+      label: Warnings shown on the page, or screenshots
+      description: Copy any warning text exactly. Hide private details first.

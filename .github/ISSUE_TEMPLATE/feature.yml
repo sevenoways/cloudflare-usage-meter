@@ -1,0 +1,11 @@
+name: Suggest a change
+description: A meter, view or setting you would like
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like, and what would it help you do?
+      description: This page is public, so leave out tokens, account details and domain names.
+    validations:
+      required: true
