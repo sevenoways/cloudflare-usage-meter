@@ -14,7 +14,7 @@
   "cloudflare": {
     "bindings": {
       "CLOUDFLARE_API_TOKEN": {
-        "description": "A **read-only** API token. [Create it with the permissions already filled in](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22account_analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22billing%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22analytics%22%2C%22type%22%3A%22read%22%7D%5D&accountId=*&zoneId=all&name=Usage%20Meter%20%28read-only%29), then paste it here."
+        "description": "A **read-only** API token. [Create it with the permissions already filled in](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22account_analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22billing%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22workers_observability%22%2C%22type%22%3A%22read%22%7D%5D&accountId=*&zoneId=all&name=Usage%20Meter%20%28read-only%29), then paste it here."
       },
       "DASHBOARD_PASSWORD": {
         "description": "The password you will use to open the dashboard. At least 12 characters."

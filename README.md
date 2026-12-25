@@ -10,7 +10,7 @@ See what your Cloudflare account has used this billing cycle, what it is likely 
 
 You need a Cloudflare account and a GitHub or GitLab account.
 
-1. [Create a read-only API token](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22account_analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22billing%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22analytics%22%2C%22type%22%3A%22read%22%7D%5D&accountId=*&zoneId=all&name=Usage%20Meter%20%28read-only%29). The link fills in the permissions. Copy the token.
+1. [Create a read-only API token](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22account_analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22billing%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22workers_observability%22%2C%22type%22%3A%22read%22%7D%5D&accountId=*&zoneId=all&name=Usage%20Meter%20%28read-only%29). The link fills in the permissions. Copy the token.
 2. Press **Deploy to Cloudflare** above.
 3. Paste the token, choose a dashboard password of at least 12 characters, and deploy.
 4. Open the Worker's address and sign in.
@@ -24,7 +24,7 @@ Add `?demo` to the address to see the page with invented data.
 | Account Analytics: Read | All usage meters | Yes |
 | Billing: Read | Charges billed by Cloudflare, and your cycle start date | Optional |
 | Zone: Read, Analytics: Read | Domains tab | Optional |
-| Workers Observability: Read | Workers Logs volume (add this one by hand) | Optional |
+| Workers Observability: Read | Workers Logs volume | Optional |
 
 If a permission is missing, only the figures that need it are left out, and the page says which.
 

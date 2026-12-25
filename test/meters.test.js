@@ -45,8 +45,18 @@ test("storage gaps are filled, deleted resources drop out", () => {
   const t = fillStock({ live: { "2026-12-01": 5, "2026-12-03": 5, "2026-12-06": 7 }, gone: { "2026-12-01": 100 } }, days);
   assert.deepEqual(days.map((d) => t[d]), [105, 5, 5, 5, 5, 7, 7]);
 });
+test("billing leaves out earlier periods", () => {
+  const rec = (start, charge, n) => ({ ServiceName: "Workers", ContractedCost: n, ConsumedQuantity: n, BillingPeriodStart: `${start}T00:00:00Z`, ChargePeriodStart: `${charge}T00:00:00Z` });
+  const b = summariseBilling([rec("2026-11-09", "2026-11-20", 100), rec("2026-12-09", "2026-11-30", 10), rec("2026-12-09", "2026-12-10", 1), rec("2026-12-01", "2026-12-02", 2)], u("2026-12-25"));
+  assert.equal(b.total, 3); assert.equal(b.services[0].quantity, 3); assert.equal(b.start, "2026-12-09T00:00:00Z");
+  // A new period with no records yet still gives the cycle day, and no old charges.
+  const rolled = summariseBilling([rec("2026-12-09", "2026-12-10", 1)], u("2027-01-09"));
+  assert.equal(rolled.total, 0); assert.equal(rolled.start, "2026-12-09T00:00:00Z");
+  // A 31st anchor starts on 28 February and runs to 31 March.
+  assert.equal(summariseBilling([rec("2027-02-28", "2027-03-29", 1)], u("2027-03-30")).total, 1);
+});
 test("billing records are summed per service", () => {
-  const b = summariseBilling([{ ServiceName: "Workers", ContractedCost: 1, ConsumedQuantity: 2, BillingPeriodStart: "2026-12-04T00:00:00Z" }, { ServiceName: "Workers", ContractedCost: 0.5, ConsumedQuantity: 1 }]);
+  const b = summariseBilling([{ ServiceName: "Workers", ContractedCost: 1, ConsumedQuantity: 2, BillingPeriodStart: "2026-12-04T00:00:00Z" }, { ServiceName: "Workers", ContractedCost: 0.5, ConsumedQuantity: 1 }], u("2026-12-25"));
   assert.equal(b.total, 1.5); assert.equal(b.services[0].quantity, 3); assert.equal(b.start, "2026-12-04T00:00:00Z");
 });
 test("sessions expire and cannot be forged", async () => {

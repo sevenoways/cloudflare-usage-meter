@@ -90,17 +90,30 @@ async function rows(token, vars, ds, filter, fields, extra) {
 
 const soft = async (p) => { try { return { ok: true, value: await p }; } catch (e) { return { ok: false, error: e.message, status: e.status }; } };
 
+function inCurrentPeriod(r, now) {
+  const start = Date.parse(r.BillingPeriodStart);
+  if (Number.isNaN(start)) return true;
+  if (Date.parse(r.ChargePeriodStart) < start) return false;
+  const day = new Date(start).getUTCDate();
+  // A period starting on the last day of a month may belong to a 29th-31st anchor, clamped.
+  const clamped = day >= 28 && new Date(start + 86_400_000).getUTCDate() === 1;
+  return now < cycleFor(start, clamped ? 31 : day).end;
+}
+
 /** Cloudflare's own billed figures (Billing Read). This endpoint is marked alpha, so everything here is optional. */
-export function summariseBilling(records) {
+export function summariseBilling(records, now = Date.now()) {
   const services = {};
   let start = null, currency = "USD";
   for (const r of records || []) {
+    // The newest period start gives the cycle day, even before the new period has any usage.
+    if (r.BillingPeriodStart && (!start || r.BillingPeriodStart > start)) start = r.BillingPeriodStart;
+    currency = r.BillingCurrency || currency;
+    // The API can return the previous period too, which must not be added to this one.
+    if (!inCurrentPeriod(r, now)) continue;
     const name = r.ServiceName || "Other";
     services[name] ||= { name, cost: 0, quantity: 0, unit: r.ConsumedUnit || "" };
     services[name].cost += Number(r.ContractedCost) || 0;
     services[name].quantity += Number(r.ConsumedQuantity) || 0;
-    if (r.BillingPeriodStart && (!start || r.BillingPeriodStart > start)) start = r.BillingPeriodStart;
-    currency = r.BillingCurrency || currency;
   }
   const list = Object.values(services).sort((a, b) => b.cost - a.cost || a.name.localeCompare(b.name));
   return { services: list, total: list.reduce((a, s) => a + s.cost, 0), currency, start };
@@ -118,7 +131,7 @@ export async function listAccounts(token) {
 
 export async function fetchUsage({ token, accounts, account, billingDay, now = Date.now() }) {
   const billingRes = await soft(cf(token, `/accounts/${account.id}/billable-usage`));
-  const billing = billingRes.ok ? summariseBilling(billingRes.value.result) : null;
+  const billing = billingRes.ok ? summariseBilling(billingRes.value.result, now) : null;
   const periodStart = billing?.start ? Date.parse(billing.start) : NaN;
   const fresh = periodStart <= now && now - periodStart < 32 * 86_400_000;
   const cycle = cycleFor(now, fresh ? new Date(periodStart).getUTCDate() : billingDay);
