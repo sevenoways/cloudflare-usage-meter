@@ -62,6 +62,43 @@ Not measured: Containers, Workers Logpush, Workers Logs storage, Analytics Engin
 - Cloudflare's analytics can be sampled, so treat costs as estimates. Your invoice is the final figure.
 - The billed-charges panel uses an API that Cloudflare marks as alpha, so it may change.
 
+## Updating your copy
+
+You need [Git](https://git-scm.com/downloads). Your secrets and settings in the Cloudflare dashboard are not touched.
+
+1. Download your own copy, the repository the Deploy button made in your GitHub or GitLab account. Replace the address with yours:
+
+   ```sh
+   git clone https://github.com/YOUR-NAME/YOUR-REPOSITORY.git usage-meter-update
+   cd usage-meter-update
+   ```
+
+2. Bring in the new version. Replace `v1.2.0` with the number of the [latest release](https://github.com/sevenoways/cloudflare-usage-meter/releases/latest):
+
+   ```sh
+   git remote add upstream https://github.com/sevenoways/cloudflare-usage-meter.git
+   git fetch upstream --tags
+   git checkout v1.2.0 -- .
+   ```
+
+   This replaces the project files with the release's files. If you have edited any code yourself, your edits to those files are replaced.
+
+3. Put your own settings back in `wrangler.jsonc`. See what changed:
+
+   ```sh
+   git diff HEAD -- wrangler.jsonc
+   ```
+
+   Lines starting with `-` are yours and lines starting with `+` are the release's. In `wrangler.jsonc`, change `name` back to your Worker's name, along with any other values you had set. Keep anything that is entirely new.
+
+4. Save and upload. Cloudflare then builds and deploys it:
+
+   ```sh
+   git add -A
+   git commit -m "Update to v1.2.0"
+   git push
+   ```
+
 ## Common questions
 
 ### How do I check how close I am to the Cloudflare Workers Free plan limits?
@@ -86,7 +123,7 @@ See [What it measures](#what-it-measures), which also lists what is left out.
 
 ### Does my copy update itself?
 
-No. The Deploy to Cloudflare button makes your own copy of the code. To update, bring in the changes from the [latest release](https://github.com/sevenoways/cloudflare-usage-meter/releases).
+No. The Deploy to Cloudflare button makes your own copy of the code. See [Updating your copy](#updating-your-copy).
 
 ## Security
 
