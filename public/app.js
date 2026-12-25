@@ -15,7 +15,10 @@ const pct = (r) => r > 0 && r < 0.001 ? "<0.1%" : `${n(r * 100, r < 0.1 ? 1 : 0)
 
 async function api(path, opts) {
   if (demo) { const r = await fetch("/demo.json"); const d = await r.json(); return path.startsWith("/api/domains") ? d.domains : d.usage; }
-  const r = await fetch(path, opts), body = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  // When a Cloudflare Access session ends, Access answers with a redirect to its sign-in page. A reload follows it.
+  const r = await fetch(path, { ...opts, redirect: "manual" });
+  if (r.type === "opaqueredirect") throw new Error("Your sign-in has expired. Reload the page to sign in again.");
+  const body = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
   if (!r.ok) throw Object.assign(new Error(body.error || `HTTP ${r.status}`), body);
   return body;
 }
@@ -33,7 +36,7 @@ async function load(refresh) {
     S.busy = false;
     if (e.login) return login();
     if (S.account && !S.data) { S.account = null; store.set("account", ""); return load(); }
-    if (!S.data) { $app.innerHTML = `<div class="card"><h1>${e.setup ? "Finish setting up" : "Could not load usage"}</h1><p>${esc(e.message)}</p><button id="retry">Try again</button></div>`; document.getElementById("retry").onclick = () => load(); return; }
+    if (!S.data) { $app.innerHTML = `<div class="card"><h1>${e.setup ? "Finish setting up" : "Could not load usage"}</h1><p>${esc(e.message)}</p><button id="retry">Try again</button></div>`; document.getElementById("retry").onclick = () => location.reload(); return; }
     S.notice = `Could not refresh: ${e.message}`;
   }
   S.busy = false; render();
@@ -112,7 +115,7 @@ function render() {
   const d = S.data, seg = (k, opts) => `<div class="seg">${opts.map(([v, l]) => `<button data-${k}="${v}" aria-pressed="${S[k] === v}">${l}</button>`).join("")}</div>`;
   const problems = [...d.warnings, ...d.unavailable.map((u) => `${u.name}: ${u.reason}`)];
   $app.innerHTML = `<header><div><h1>Usage Meter</h1><div class="small muted">${demo ? "Demo data" : esc(d.account.name)} · updated ${new Date(d.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div></div>
-  <div class="tools">${d.accounts.length > 1 ? `<select id="acct" aria-label="Account">${d.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === d.account.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>` : ""}${seg("view", [["usage", "Usage"], ["domains", "Domains"]])}${S.view === "usage" ? seg("plan", [["paid", "Workers Paid"], ["free", "Free limits"]]) : ""}<button id="refresh" ${S.busy ? "disabled" : ""}>${S.busy ? "Refreshing…" : "Refresh"}</button>${demo ? "" : '<button id="out">Sign out</button>'}</div></header>
+  <div class="tools">${d.accounts.length > 1 ? `<select id="acct" aria-label="Account">${d.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === d.account.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>` : ""}${seg("view", [["usage", "Usage"], ["domains", "Domains"]])}${S.view === "usage" ? seg("plan", [["paid", "Workers Paid"], ["free", "Free limits"]]) : ""}<button id="refresh" ${S.busy ? "disabled" : ""}>${S.busy ? "Refreshing…" : "Refresh"}</button>${demo ? "" : d.access ? '<a href="/cdn-cgi/access/logout">Sign out</a>' : '<button id="out">Sign out</button>'}</div></header>
   ${S.notice ? `<p class="notice" role="alert">${esc(S.notice)}</p>` : ""}${problems.length ? `<details class="notice small"><summary>${problems.length} ${problems.length === 1 ? "figure is" : "figures are"} missing or incomplete</summary><ul>${problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></details>` : ""}
   ${S.view === "usage" ? usageView(d) : domainsView()}`;
 }

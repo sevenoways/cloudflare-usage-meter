@@ -6,7 +6,7 @@ main{max-width:1080px;margin:0 auto;padding:28px 20px 64px}
 h1{font-size:20px;margin:0}h2{font-size:16px;margin:0 0 12px}p{margin:0 0 8px}
 .muted{color:var(--mute)}.small{font-size:13px}.num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
 header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between;margin-bottom:24px}
-.tools,.seg{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.tools,.seg{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.tools a{color:inherit}
 .seg{gap:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--card)}
 button,select,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;min-height:38px}
 button{cursor:pointer}button:disabled{opacity:.6;cursor:wait}

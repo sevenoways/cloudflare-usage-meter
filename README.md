@@ -17,6 +17,17 @@ You need a Cloudflare account and a GitHub or GitLab account.
 
 Add `?demo` to the address to see the page with invented data.
 
+### Optional: sign in with Cloudflare Access
+
+Instead of the password, you can let [Cloudflare Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) sign people in, for example with a one-time code sent to their email. It needs Zero Trust, and Cloudflare asks for payment details to set that up, even on the Zero Trust Free plan, which is not charged.
+
+1. In the Cloudflare dashboard, open **Workers & Pages**, choose your Worker, then **Settings** > **Domains & Routes**.
+2. Next to `workers.dev`, choose **Enable Cloudflare Access**, and check that the policy allows only the people who should see your usage.
+3. Note your team domain (**Zero Trust** > **Settings**) and the application's AUD tag (**Zero Trust** > **Access controls** > **Applications**, edit the application, **Additional settings**).
+4. Under your Worker's **Settings** > **Variables and Secrets**, add them as secrets: `TEAM_DOMAIN` (like `https://your-team.cloudflareaccess.com`) and `POLICY_AUD` (the AUD tag).
+
+Once both are set, the password is no longer accepted and you can delete `DASHBOARD_PASSWORD`. The app checks Access's signed token on every request for data.
+
 ### Token permissions
 
 | Permission | Used for | Needed? |
@@ -80,9 +91,10 @@ No. The Deploy to Cloudflare button makes your own copy of the code. To update, 
 ## Security
 
 - The API token stays in your account as a Worker secret and is never sent to the browser.
-- The dashboard refuses to load any data until a password is set. Changing the password signs everyone out.
+- The dashboard refuses to load any data until a password or Cloudflare Access is set up. Changing the password signs everyone out.
+- Repeated password attempts from one address are slowed down and then blocked for a while. Cloudflare's limit is set to 5 a minute but is approximate, and more can get through, so use a long, unique password.
 - The Worker only reads. It has no database and sends nothing to anyone but Cloudflare.
-- For more than one person, put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) in front of it.
+- For more than one person, [sign in with Cloudflare Access](#optional-sign-in-with-cloudflare-access).
 
 ## Help and feedback
 

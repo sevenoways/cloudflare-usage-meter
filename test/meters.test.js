@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { METERS, computeMeter, cycleFor, dayList, overageCost } from "../src/meters.js";
 import { fillStock, summariseBilling } from "../src/cloudflare.js";
-import worker, { makeSession, validSession } from "../src/index.js";
+import { SignJWT, generateKeyPair } from "jose";
+import worker, { accessUser, makeSession, teamUrl, validSession, visitorKey } from "../src/index.js";
 
 const def = (id) => METERS.find((m) => m.id === id);
 const u = (s) => Date.parse(s);
@@ -76,4 +77,45 @@ test("the API fails closed", async () => {
   assert.equal((await get(env, "/api/domains")).status, 401);
   assert.equal((await get(env, "/api/login", { method: "POST", body: '{"password":"no"}' })).status, 401);
   assert.match((await get(env, "/api/login", { method: "POST", body: '{"password":"correct horse battery"}' })).headers.get("Set-Cookie"), /HttpOnly; Secure; SameSite=Strict/);
+});
+test("login attempts are limited per visitor, before the password is checked", async () => {
+  const keys = [];
+  const env = { DASHBOARD_PASSWORD: "correct horse battery", CLOUDFLARE_API_TOKEN: "t", LOGIN_LIMITER: { limit: async ({ key }) => (keys.push(key), { success: false }) } };
+  const res = await worker.fetch(new Request("https://x.dev/api/login", { method: "POST", headers: { "CF-Connecting-IP": "203.0.113.7" }, body: '{"password":"correct horse battery"}' }), env);
+  assert.equal(res.status, 429); assert.equal(res.headers.get("Set-Cookie"), null); assert.equal(res.headers.get("Retry-After"), "60");
+  assert.deepEqual(keys, ["203.0.113.7"]);
+  assert.equal(visitorKey("2001:db8:1:2:aaaa::1"), visitorKey("2001:0db8:0001:0002:ffff:ffff:ffff:ffff"));
+  assert.notEqual(visitorKey("2001:db8:1:2::1"), visitorKey("2001:db8:1:3::1"));
+  assert.equal(visitorKey("2001:db8::1"), "2001:db8:0:0::/64");
+  assert.equal(visitorKey(null), "unknown");
+});
+
+const team = "https://example-team.cloudflareaccess.com";
+
+test("only a signed, unexpired Access token for this application is accepted", async () => {
+  const { publicKey, privateKey } = await generateKeyPair("RS256"), other = await generateKeyPair("RS256");
+  const env = { TEAM_DOMAIN: "example-team.cloudflareaccess.com/", POLICY_AUD: "this-app" };
+  const sign = ({ iss = team, aud = "this-app", exp = "1h", key = privateKey } = {}) => {
+    const jwt = new SignJWT({ email: "me@example.com" }).setProtectedHeader({ alg: "RS256" }).setIssuer(iss).setAudience(aud);
+    return (exp ? jwt.setExpirationTime(exp) : jwt).sign(key);
+  };
+  const user = async (token, e = env) => accessUser(new Request("https://x.dev/api/usage", { headers: token ? { "Cf-Access-Jwt-Assertion": token } : {} }), e, publicKey);
+  assert.equal((await user(await sign())).email, "me@example.com");
+  for (const bad of [{ aud: "another-app" }, { iss: "https://other.cloudflareaccess.com" }, { exp: "-1h" }, { exp: null }, { key: other.privateKey }]) assert.equal(await user(await sign(bad)), null);
+  assert.equal(await user(null), null);
+  assert.equal(await user("not.a.token"), null);
+  assert.equal(await user(await sign(), { TEAM_DOMAIN: team }), null);
+  assert.equal(teamUrl("https://evil.example.com"), null);
+  assert.equal(teamUrl("https://a.cloudflareaccess.com.evil.example"), null);
+});
+
+test("setting up Access switches the password off", async () => {
+  const password = "correct horse battery";
+  const env = { DASHBOARD_PASSWORD: password, CLOUDFLARE_API_TOKEN: "t", TEAM_DOMAIN: team, POLICY_AUD: "this-app" };
+  const get = (e, path, init) => worker.fetch(new Request(`https://x.dev${path}`, init), e);
+  const cookie = { headers: { Cookie: `__Host-usage_meter=${await makeSession(password, Date.now())}` } };
+  assert.equal((await get(env, "/api/usage", cookie)).status, 403);
+  assert.equal((await get(env, "/api/login", { method: "POST", body: JSON.stringify({ password }) })).status, 403);
+  assert.equal((await get({ ...env, POLICY_AUD: "" }, "/api/usage", cookie)).status, 503);
+  assert.equal((await get({ ...env, TEAM_DOMAIN: "https://evil.example.com" }, "/api/usage", cookie)).status, 503);
 });

@@ -5,5 +5,7 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  // Password attempts per visitor address: 5 a minute. Nothing to create; namespace_id only has to be a number.
+  "ratelimits": [{ "name": "LOGIN_LIMITER", "namespace_id": "731942", "simple": { "limit": 5, "period": 60 } }],
   "vars": { "DEFAULT_PLAN": "paid", "BILLING_DAY": "1", "ACCOUNT_ID": "auto" }
 }
