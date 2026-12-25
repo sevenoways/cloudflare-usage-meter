@@ -1,3 +1,4 @@
+import pkg from "../package.json" with { type: "json" };
 import { METERS, NOT_MEASURED, PLAN_FEE, computeMeter, cycleFor, dayList, isoDay } from "./meters.js";
 
 const API = "https://api.cloudflare.com/client/v4";
@@ -230,7 +231,7 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
     cycle: { start: isoDay(cycle.start), end: isoDay(cycle.end), source: fresh ? "billing" : "setting", elapsed: Math.min(1, (now - cycle.start) / (cycle.end - cycle.start)) },
     meters,
     unavailable: METERS.filter((m) => failed[m.id]).map((m) => ({ name: `${m.product} ${m.name.toLowerCase()}`, reason: failed[m.id] })),
-    warnings, notMeasured: NOT_MEASURED, resources: byResource,
+    warnings, notMeasured: NOT_MEASURED, version: pkg.version, resources: byResource,
     scripts: scripts.ok ? scripts.value.map((r) => ({ name: !r.dimensions.scriptName || r.dimensions.scriptName === "__unknown__" ? "Not named by Cloudflare" : r.dimensions.scriptName, requests: r.sum.requests, cpuMs: r.sum.cpuTimeUs / 1000, errors: r.sum.errors })) : [],
     billing: billing ? { total: billing.total, currency: billing.currency, services: billing.services } : null,
     billingError: billingRes.ok ? null : billingRes.status === 401 || billingRes.status === 403 ? "Add Billing: Read to the token to show what Cloudflare has billed." : billingRes.error,

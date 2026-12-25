@@ -53,3 +53,9 @@ test("the usage request stays within the Free plan's 50 subrequests", async () =
   await fetchUsage({ token: "x", accounts: [account], account, billingDay: 1, now });
   assert.ok(calls + 10 < 50, `${calls} calls, plus up to 10 to list accounts`);
 });
+test("the page and the demo show the version in package.json", async () => {
+  const read = async (f) => JSON.parse(await (await import("node:fs/promises")).readFile(new URL(f, import.meta.url)));
+  const { version } = await read("../package.json");
+  assert.equal((await run()).version, version);
+  assert.equal((await read("../public/demo.json")).usage.version, version, "run: node scripts/make-demo.mjs");
+});

@@ -35,3 +35,5 @@ details summary{cursor:pointer}ul{margin:8px 0;padding-left:20px}
 @media(max-width:760px){.top{grid-template-columns:1fr;gap:18px}main{padding:18px 14px 48px}.hide{display:none}.card{padding:16px}.barcell{min-width:120px}}
 
 h3{font-size:.95rem;margin:16px 0 4px}
+
+p.muted a{color:inherit}
