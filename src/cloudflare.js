@@ -163,7 +163,7 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
   ]);
 
   if (logs.ok) for (const b of logs.value.result?.breakdown || []) add(series.logs_ingest, String(b.bin).slice(0, 10), b.eventSize);
-  else failed.logs_ingest = logs.status === 401 || logs.status === 403 ? "Add Workers Observability: Read to the token" : logs.error;
+  else failed.logs_ingest = logs.status === 401 || logs.status === 403 ? `Add Workers Observability: Read to the token (Cloudflare said: ${logs.error}, HTTP ${logs.status})` : logs.error;
   for (const m of METERS) if (m.from) for (const d of Object.keys(series[m.id])) if (d < m.from) delete series[m.id][d];
 
   // Nothing readable at all means the token is wrong, which is an error and not a page of zeros.

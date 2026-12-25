@@ -67,4 +67,6 @@ npm run dev
 npm test
 ```
 
+Made by [Sevenoways Innovations](https://sevenoways.com).
+
 Inspired by [royalsportsdev/cloudflare-usage-dashboard](https://github.com/royalsportsdev/cloudflare-usage-dashboard), which tracks Free plan limits on your own machine. This is a separate codebase. Not affiliated with or endorsed by Cloudflare.

@@ -19,6 +19,7 @@ test("one missing permission blanks only its own meters", async () => {
   const d = await run({ deny: ["logs", "d1AnalyticsAdaptiveGroups"] });
   assert.deepEqual(d.unavailable.map((u) => u.name), ["Workers Logs data ingested", "D1 rows read", "D1 rows written"]);
   assert.ok(get(d, "workers_requests").used > 0);
+  assert.match(d.unavailable[0].reason, /Cloudflare said: .+, HTTP 40[13]/);
 });
 test("a refused token is an error, not zeros", async () => { await assert.rejects(run({ deny: ["graphql"] }), /refused the token/); });
 test("billing sets the cycle start", async () => {

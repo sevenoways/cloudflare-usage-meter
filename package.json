@@ -5,6 +5,7 @@
   "private": true,
   "type": "module",
   "license": "MIT",
+  "author": { "name": "Sevenoways Innovations", "url": "https://sevenoways.com" },
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
