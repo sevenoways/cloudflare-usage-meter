@@ -1,8 +1,12 @@
 # Updates your copy to a released version: Actions > Update Usage Meter > Run workflow.
 # Your own changes are kept. If they clash with the new version, or its tests fail, nothing is changed.
+# Automatic updates are off. To turn them on: Settings > Secrets and variables > Actions > Variables,
+# add AUTO_UPDATE with the value true. It then checks every Monday.
 name: Update Usage Meter
 
 on:
+  schedule:
+    - cron: "23 5 * * 1" # Mondays, 05:23 UTC
   workflow_dispatch:
     inputs:
       version:
@@ -16,7 +20,7 @@ concurrency: update-usage-meter
 
 jobs:
   update:
-    if: github.repository != 'sevenoways/cloudflare-usage-meter'
+    if: github.repository != 'sevenoways/cloudflare-usage-meter' && (github.event_name == 'workflow_dispatch' || vars.AUTO_UPDATE == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
