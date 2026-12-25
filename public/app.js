@@ -1,7 +1,7 @@
 const $app = document.getElementById("app"), $tip = document.getElementById("tip");
 const demo = new URLSearchParams(location.search).has("demo");
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
-const S = { data: null, domains: null, plan: null, view: "usage", meter: "workers_requests", account: store.get("account"), all: false, busy: false, notice: "" };
+const S = { data: null, domains: null, plan: null, view: "usage", meter: "workers_requests", account: store.get("account"), all: false, busy: false, notice: "", latest: "" };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const n = (v, d = 0) => new Intl.NumberFormat("en", { maximumFractionDigits: d }).format(v);
@@ -93,6 +93,31 @@ function resourcesView(list) {
   return `<section class="card"><h2>What is using D1, R2 and KV</h2><p class="small muted">This billing cycle, largest first by list price. Cloudflare's analytics give D1 databases and KV namespaces by ID only; match the ID in your Cloudflare dashboard.</p>${list.map((r) => { const [head, word] = RESOURCES[r.product]; return `<h3>${esc(r.product)}</h3><div class="scroll"><table><thead><tr><th>${head}</th>${r.columns.map((c) => `<th class="num">${COLUMNS[c]}</th>`).join("")}</tr></thead><tbody>${r.rows.map((x) => `<tr><td>${esc(x.name || "Not named by Cloudflare")}</td>${r.columns.map((c) => `<td class="num">${x.values[c] === null ? '<span class="muted">–</span>' : c.endsWith("_storage") ? bytes(x.values[c]) : n(x.values[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>${r.total > r.rows.length ? `<p class="small muted">Showing the largest ${r.rows.length} of ${n(r.total)} ${word}s.</p>` : ""}`; }).join("")}</section>`;
 }
 
+// Asks GitHub for the newest release, at most every 6 hours. Nothing about the account is sent.
+const REPO = "https://github.com/sevenoways/cloudflare-usage-meter";
+async function checkLatest() {
+  let tag;
+  try {
+    const saved = JSON.parse(store.get("latest"));
+    if (saved && Date.now() - saved.at < 6 * 3600_000) tag = saved.tag;
+  } catch {}
+  if (tag === undefined) {
+    try {
+      const r = await fetch("https://api.github.com/repos/sevenoways/cloudflare-usage-meter/releases/latest", { credentials: "omit" });
+      tag = r.ok ? (await r.json()).tag_name : "";
+    } catch { tag = ""; }
+    store.set("latest", JSON.stringify({ tag, at: Date.now() }));
+  }
+  S.latest = /^v\d+\.\d+\.\d+$/.test(tag) ? tag.slice(1) : "";
+  if (S.latest && S.data) render();
+}
+const newer = (a, b) => a.localeCompare(b, "en", { numeric: true }) > 0;
+
+function updateNotice(version) {
+  if (!version || !S.latest || !newer(S.latest, version)) return "";
+  return `<p class="notice update" role="status"><b>Version ${esc(S.latest)} is available.</b> You have ${esc(version)}. <a href="${REPO}#updating-your-copy" target="_blank" rel="noopener">How to update</a> · <a href="${REPO}/releases/latest" target="_blank" rel="noopener">What's new</a></p>`;
+}
+
 function usageView(d) {
   const paid = S.plan === "paid";
   const pool = d.meters.filter((m) => paid || m.free);
@@ -127,7 +152,7 @@ function render() {
   const problems = [...d.warnings, ...d.unavailable.map((u) => `${u.name}: ${u.reason}`)];
   $app.innerHTML = `<header><div><h1>Usage Meter</h1><div class="small muted">${demo ? "Demo data" : esc(d.account.name)} · updated ${new Date(d.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div></div>
   <div class="tools">${d.accounts.length > 1 ? `<select id="acct" aria-label="Account">${d.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === d.account.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>` : ""}${seg("view", [["usage", "Usage"], ["domains", "Domains"]])}${S.view === "usage" ? seg("plan", [["paid", "Workers Paid"], ["free", "Free limits"]]) : ""}<button id="refresh" ${S.busy ? "disabled" : ""}>${S.busy ? "Refreshing…" : "Refresh"}</button>${demo ? "" : d.access ? '<a href="/cdn-cgi/access/logout">Sign out</a>' : '<button id="out">Sign out</button>'}</div></header>
-  ${S.notice ? `<p class="notice" role="alert">${esc(S.notice)}</p>` : ""}${problems.length ? `<details class="notice small"><summary>${problems.length} ${problems.length === 1 ? "figure is" : "figures are"} missing or incomplete</summary><ul>${problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></details>` : ""}
+  ${updateNotice(d.version)}${S.notice ? `<p class="notice" role="alert">${esc(S.notice)}</p>` : ""}${problems.length ? `<details class="notice small"><summary>${problems.length} ${problems.length === 1 ? "figure is" : "figures are"} missing or incomplete</summary><ul>${problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></details>` : ""}
   ${S.view === "usage" ? usageView(d) : domainsView()}`;
 }
 
@@ -149,3 +174,4 @@ $app.addEventListener("pointermove", (e) => {
 });
 $app.addEventListener("pointerleave", () => { $tip.hidden = true; });
 load();
+checkLatest();

@@ -67,6 +67,17 @@ Not measured: Containers, Workers Logpush, Workers Logs storage, Analytics Engin
 **On GitHub, open your copy and choose Actions > Update Usage Meter > Run workflow.** Your password, token and settings stay as they are, and Cloudflare deploys the new version by itself.
 
 <details>
+<summary>Update automatically (off unless you turn it on)</summary>
+
+In your copy on GitHub, choose **Settings** > **Secrets and variables** > **Actions** > **Variables** > **New repository variable**. Name it `AUTO_UPDATE` and give it the value `true`. Your copy then checks every Monday and installs a new release if it merges cleanly and passes the tests. To stop, delete the variable.
+
+This puts new code on your dashboard without you seeing it first. Leave it off if you would rather read the release notes before updating.
+
+If your `update.yml` has no `schedule` line, replace its contents with [the current file](https://github.com/sevenoways/cloudflare-usage-meter/blob/main/.github/workflows/update.yml).
+
+</details>
+
+<details>
 <summary>Update Usage Meter is not listed (needed once)</summary>
 
 1. In your copy, choose **Add file** > **Create new file**.
@@ -147,6 +158,7 @@ No. The Deploy to Cloudflare button makes your own copy of the code. See [Updati
 - The dashboard refuses to load any data until a password or Cloudflare Access is set up. Changing the password signs everyone out.
 - Repeated password attempts from one address are slowed down and then blocked for a while. Cloudflare's limit is set to 5 a minute but is approximate, and more can get through, so use a long, unique password.
 - The Worker only reads. It has no database and sends nothing to anyone but Cloudflare.
+- To tell you about a new version, the dashboard page asks GitHub for the latest release number. Nothing about your account is sent, though GitHub sees your IP address, as with any visit.
 - For more than one person, [sign in with Cloudflare Access](#optional-sign-in-with-cloudflare-access).
 
 ## Help and feedback
