@@ -64,6 +64,14 @@ Not measured: Containers, Workers Logpush, Workers Logs storage, Analytics Engin
 
 ## Updating your copy
 
+### In one click (GitHub)
+
+Open your copy on GitHub, choose **Actions** > **Update Usage Meter** > **Run workflow**. It merges the latest release into your copy, keeps your settings and your own changes, runs the tests and commits the result. Cloudflare then deploys it. If your changes clash with the new version, or a test fails, it stops and changes nothing.
+
+If **Update Usage Meter** is not listed, add it once: in your copy choose **Add file** > **Create new file**, name it `.github/workflows/update.yml`, paste in the contents of [this file](https://github.com/sevenoways/cloudflare-usage-meter/blob/main/.github/workflows/update.yml) and commit.
+
+### By hand
+
 You need [Git](https://git-scm.com/downloads). Your secrets and settings in the Cloudflare dashboard are not touched.
 
 1. Download your own copy, the repository the Deploy button made in your GitHub or GitLab account. Replace the address with yours:

@@ -1,0 +1,95 @@
+# Updates your copy to a released version: Actions > Update Usage Meter > Run workflow.
+# Your own changes are kept. If they clash with the new version, or its tests fail, nothing is changed.
+name: Update Usage Meter
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release to install, such as v1.2.0. Leave empty for the latest."
+        required: false
+
+permissions:
+  contents: write
+
+concurrency: update-usage-meter
+
+jobs:
+  update:
+    if: github.repository != 'sevenoways/cloudflare-usage-meter'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Merge the release into this copy
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          UPSTREAM: sevenoways/cloudflare-usage-meter
+        run: |
+          set -euo pipefail
+          stop() { echo "::error::$1"; exit 1; }
+          new="${VERSION:-$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)}"
+          [[ "$new" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "The version must look like v1.2.0."
+          old="v$(node -p "require('./package.json').version")"
+          [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -n 1)" = "$new" ] || stop "This copy is on $old, which is newer than $new."
+          git fetch --quiet --no-tags "https://github.com/$UPSTREAM.git" '+refs/tags/*:refs/releases/*'
+          git rev-parse --quiet --verify "refs/releases/$old^{commit}" >/dev/null || stop "There is no release $old to compare with."
+          git rev-parse --quiet --verify "refs/releases/$new^{commit}" >/dev/null || stop "There is no release $new."
+
+          # Your Worker name and settings sit next to lines that releases add in wrangler.jsonc, which would
+          # count as a clash. So first write your values into both releases' copies of that file.
+          keep='const fs = require("fs"), own = fs.readFileSync("wrangler.jsonc", "utf8"); let text = fs.readFileSync(0, "utf8");
+          for (const key of ["name", "DEFAULT_PLAN", "BILLING_DAY", "ACCOUNT_ID"]) {
+            const re = new RegExp(`"${key}"\\s*:\\s*"[^"]*"`), mine = own.match(re);
+            if (mine) text = text.replace(re, () => mine[0]);
+          }
+          process.stdout.write(text);'
+          with_my_settings() {
+            local blob index
+            blob=$(git show "$1:wrangler.jsonc" | node -e "$keep" | git hash-object -w --stdin)
+            index="$(git rev-parse --git-dir)/update-index"
+            GIT_INDEX_FILE="$index" git read-tree "$1"
+            GIT_INDEX_FILE="$index" git update-index --cacheinfo "100644,$blob,wrangler.jsonc"
+            GIT_INDEX_FILE="$index" git write-tree
+          }
+          base=$(with_my_settings "refs/releases/$old")
+          target=$(with_my_settings "refs/releases/$new")
+
+          # A three-way merge: what changed between your release and the new one is applied to your files.
+          if ! tree=$(git merge-tree --write-tree --name-only --merge-base="$base" HEAD "$target"); then
+            echo "$tree"
+            stop "Your changes clash with $new in the files listed above. Update by hand: see the README."
+          fi
+          git read-tree --reset -u "$(echo "$tree" | head -n 1)"
+          # GitHub does not let a workflow change workflow files.
+          git restore --source=HEAD --staged --worktree -- .github/workflows
+
+          if git diff --cached --quiet; then
+            echo "Already up to date with $new." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "version=$new" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test the new version
+        if: steps.merge.outputs.version
+        run: |
+          npm ci
+          npm test
+          npx wrangler deploy --dry-run
+
+      - name: Save it to this repository
+        if: steps.merge.outputs.version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ steps.merge.outputs.version }}
+        run: |
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Update Usage Meter to $NEW"
+          git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "HEAD:$GITHUB_REF_NAME"
+          echo "Updated to $NEW. Cloudflare will now build and deploy it." >> "$GITHUB_STEP_SUMMARY"
