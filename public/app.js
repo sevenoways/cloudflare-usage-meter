@@ -84,6 +84,15 @@ function chart(m) {
   <details class="small"><summary class="muted">Show as a table</summary><table><tr><th>Day (UTC)</th><th class="num">${m.kind === "storage" ? "Stored" : "Used"}</th></tr>${m.daily.map((d) => `<tr><td>${day(d.date)}</td><td class="num">${val(d.value, m.fmt)}</td></tr>`).join("")}</table></details>`;
 }
 
+// Cloudflare's analytics name R2 buckets, but identify D1 databases and KV namespaces only by ID.
+const RESOURCES = { D1: ["Database ID", "database"], R2: ["Bucket", "bucket"], KV: ["Namespace ID", "namespace"] };
+const COLUMNS = { d1_rows_read: "Rows read", d1_rows_written: "Rows written", d1_storage: "Stored now", r2_class_a: "Class A", r2_class_b: "Class B", r2_storage: "Stored now", kv_reads: "Reads", kv_writes: "Writes", kv_deletes: "Deletes", kv_lists: "Lists", kv_storage: "Stored now" };
+
+function resourcesView(list) {
+  if (!list?.length) return "";
+  return `<section class="card"><h2>What is using D1, R2 and KV</h2><p class="small muted">This billing cycle, largest first by list price. Cloudflare's analytics give D1 databases and KV namespaces by ID only; match the ID in your Cloudflare dashboard.</p>${list.map((r) => { const [head, word] = RESOURCES[r.product]; return `<h3>${esc(r.product)}</h3><div class="scroll"><table><thead><tr><th>${head}</th>${r.columns.map((c) => `<th class="num">${COLUMNS[c]}</th>`).join("")}</tr></thead><tbody>${r.rows.map((x) => `<tr><td>${esc(x.name || "Not named by Cloudflare")}</td>${r.columns.map((c) => `<td class="num">${x.values[c] === null ? '<span class="muted">–</span>' : c.endsWith("_storage") ? bytes(x.values[c]) : n(x.values[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>${r.total > r.rows.length ? `<p class="small muted">Showing the largest ${r.rows.length} of ${n(r.total)} ${word}s.</p>` : ""}`; }).join("")}</section>`;
+}
+
 function usageView(d) {
   const paid = S.plan === "paid";
   const pool = d.meters.filter((m) => paid || m.free);
@@ -102,6 +111,7 @@ function usageView(d) {
   <section class="card"><h2>${esc(m.product)}: ${esc(m.name[0].toLowerCase() + m.name.slice(1))} per day</h2>${chart(m)}<p class="small muted" style="margin-top:10px">${paid ? `Extra usage costs ${rate(m.price)} per ${m.unit === 1 ? "unit" : val(m.unit, m.fmt)}${m.kind === "storage" && m.fmt === "bytes" ? "-month" : ""}. ` : ""}${esc(m.note || "")}</p></section>
   ${paid ? `<section class="card"><h2>Billed by Cloudflare</h2>${d.billing ? `<p>Metered charges this period: <b>${n(d.billing.total, 2)} ${esc(d.billing.currency)}</b></p>${d.billing.services.length ? `<div class="scroll"><table><tr><th>Service</th><th class="num">Quantity</th><th class="num">Cost</th></tr>${d.billing.services.map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${compact(s.quantity)} ${esc(s.unit)}</td><td class="num">${n(s.cost, 2)}</td></tr>`).join("")}</table></div>` : ""}` : `<p class="muted">${esc(d.billingError)}</p>`}</section>` : ""}
   ${d.scripts.length ? `<section class="card"><h2>Workers by requests</h2><div class="scroll"><table><thead><tr><th>Worker</th><th class="num">Requests</th><th class="num">Share</th><th class="num">CPU time</th><th class="num">CPU per request</th><th class="num">Errors</th></tr></thead><tbody>${(() => { const t = d.scripts.reduce((a, s) => a + s.requests, 0); return d.scripts.slice(0, 25).map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${n(s.requests)}</td><td class="num">${pct(t ? s.requests / t : 0)}</td><td class="num">${compact(s.cpuMs)} ms</td><td class="num">${n(s.requests ? s.cpuMs / s.requests : 0, 2)} ms</td><td class="num">${n(s.errors)}</td></tr>`).join(""); })()}</tbody></table></div>${d.scripts.length > 25 ? `<p class="small muted">Showing the busiest 25 of ${d.scripts.length}.</p>` : ""}</section>` : ""}
+  ${resourcesView(d.resources)}
   <p class="small muted">Not measured here: ${esc(d.notMeasured.join(", "))}. Costs are estimates from Cloudflare analytics, before tax. Your invoice is the final figure.</p>`;
 }
 

@@ -43,7 +43,7 @@ const SOURCES = [
   { ids: ["d1_storage"], ds: "d1StorageAdaptiveGroups", f: D, q: "max{databaseSizeBytes} dimensions{date databaseId}", stock: (r) => ["d1_storage", r.dimensions.databaseId, r.max.databaseSizeBytes] },
   { ids: ["r2_class_a", "r2_class_b", "r2_ia_class_a", "r2_ia_class_b"], ds: "r2OperationsAdaptiveGroups", f: T, q: "sum{requests} dimensions{date actionType storageClass}",
     map: (r, s) => {
-      const c = CLASS_A.has(r.dimensions.actionType) ? "a" : CLASS_B.has(r.dimensions.actionType) ? "b" : null;
+      const c = r2Class(r.dimensions.actionType);
       if (c) add(s[`r2_${r.dimensions.storageClass === "InfrequentAccess" ? "ia_" : ""}class_${c}`], r.dimensions.date, r.sum.requests);
     } },
   { ids: ["r2_storage", "r2_ia_storage"], ds: "r2StorageAdaptiveGroups", f: D, q: "max{payloadSize metadataSize} dimensions{date bucketName storageClass}",
@@ -58,6 +58,54 @@ const SOURCES = [
   { ids: ["vectorize_queried"], ds: "vectorizeV2QueriesAdaptiveGroups", f: T, q: "sum{queriedVectorDimensions} dimensions{date}", map: (r, s) => add(s.vectorize_queried, r.dimensions.date, r.sum.queriedVectorDimensions) },
   { ids: ["vectorize_stored"], ds: "vectorizeV2StorageAdaptiveGroups", f: D, q: "max{storedVectorDimensions} dimensions{date indexName}", stock: (r) => ["vectorize_stored", r.dimensions.indexName, r.max.storedVectorDimensions] },
 ];
+
+const r2Class = (action) => (CLASS_A.has(action) ? "a" : CLASS_B.has(action) ? "b" : null);
+
+// Which database, bucket or namespace the usage belongs to. Grouped without dates, so the row count stays small,
+// and kept apart from SOURCES so a problem here cannot change a meter.
+const BREAKDOWNS = [
+  { product: "D1", label: "D1 by database", ds: "d1AnalyticsAdaptiveGroups", f: D, dim: "databaseId", q: "sum{rowsRead rowsWritten} dimensions{databaseId}",
+    ops: ["d1_rows_read", "d1_rows_written"], stock: ["d1_storage"], stored: "d1_storage",
+    map: (r) => [["d1_rows_read", r.sum.rowsRead], ["d1_rows_written", r.sum.rowsWritten]] },
+  { product: "R2", label: "R2 by bucket", ds: "r2OperationsAdaptiveGroups", f: T, dim: "bucketName", q: "sum{requests} dimensions{bucketName actionType}",
+    ops: ["r2_class_a", "r2_class_b"], stock: ["r2_storage", "r2_ia_storage"], stored: "r2_storage",
+    map: (r) => (r2Class(r.dimensions.actionType) ? [[`r2_class_${r2Class(r.dimensions.actionType)}`, r.sum.requests]] : []) },
+  { product: "KV", label: "KV by namespace", ds: "kvOperationsAdaptiveGroups", f: D, dim: "namespaceId", q: "sum{requests} dimensions{namespaceId actionType}",
+    ops: ["kv_reads", "kv_writes", "kv_deletes", "kv_lists"], stock: ["kv_storage"], stored: "kv_storage",
+    map: (r) => [[`kv_${r.dimensions.actionType}s`, r.sum.requests]] },
+];
+const RESOURCE_ROWS = 10;
+
+// A resource's size now. Like fillStock, one that stopped reporting more than two days ago counts as gone.
+function storedNow(byDay, days) {
+  const last = days.reduce((l, d, i) => (d in byDay ? i : l), -1);
+  return last >= 0 && days.length - 1 - last <= 2 ? byDay[days[last]] : 0;
+}
+
+/** A null value means "could not be read", which the page shows as a dash and never as zero. */
+function breakdown(b, result, stock, failed, days) {
+  const columns = [...b.ops, b.stored];
+  const readable = (id) => (id === b.stored ? !failed[id] : result.ok);
+  const found = new Map();
+  const entry = (name) => {
+    // The KV storage data writes a namespace ID with dashes and the operations data without, so match them up.
+    const key = !name || name === "__unknown__" ? "" : b.product === "KV" ? name.replace(/-/g, "") : name;
+    if (!found.has(key)) found.set(key, { name: key, values: Object.fromEntries(columns.map((id) => [id, readable(id) ? 0 : null])) });
+    return found.get(key);
+  };
+  if (result.ok) for (const r of result.value) for (const [id, v] of b.map(r)) {
+    const e = entry(r.dimensions[b.dim]);
+    if (id in e.values) add(e.values, id, v);
+  }
+  if (readable(b.stored)) for (const id of b.stock) for (const [name, byDay] of Object.entries(stock[id] || {})) {
+    const v = storedNow(byDay, days);
+    if (v) add(entry(name).values, b.stored, v);
+  }
+  // Largest first by what the usage would cost at list price, so one column of small numbers cannot hide a big bill.
+  const weight = (e) => columns.reduce((a, id) => { const m = METERS.find((x) => x.id === id); return a + ((e.values[id] || 0) / m.paid.unit) * m.paid.price; }, 0);
+  const all = [...found.values()].filter((e) => columns.some((id) => e.values[id])).sort((x, y) => weight(y) - weight(x) || x.name.localeCompare(y.name));
+  return { product: b.product, columns, total: all.length, rows: all.slice(0, RESOURCE_ROWS) };
+}
 
 /** Storage is reported per resource and can skip days or lag by one or two. Fill those gaps, but let deleted resources drop out. */
 export function fillStock(points, days) {
@@ -139,9 +187,9 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
   const vars = { account: account.id, from: new Date(cycle.start).toISOString(), to: new Date(now).toISOString(), fromDay: days[0], toDay: days.at(-1) };
 
   const series = Object.fromEntries(METERS.map((m) => [m.id, {}]));
-  const failed = {}, warnings = [];
+  const failed = {}, warnings = [], stock = {};
 
-  const [, scripts, logs] = await Promise.all([
+  const [, scripts, logs, resources] = await Promise.all([
     Promise.all(SOURCES.map(async (src) => {
       const r = await soft(rows(token, vars, src.ds, src.f, src.q));
       if (!r.ok) {
@@ -156,10 +204,11 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
         const [id, resource, v] = src.stock(x);
         ((byMeter[id] ||= {})[resource] ||= {})[x.dimensions.date] = Number(v) || 0;
       }
-      for (const [id, points] of Object.entries(byMeter)) series[id] = fillStock(points, days);
+      for (const [id, points] of Object.entries(byMeter)) { stock[id] = points; series[id] = fillStock(points, days); }
     })),
     soft(rows(token, vars, "workersInvocationsAdaptive", T, "sum{requests cpuTimeUs errors} dimensions{scriptName}", ",orderBy:[sum_requests_DESC]")),
     soft(cf(token, `/accounts/${account.id}/workers/observability/usage?from=${cycle.start}&to=${now}`)),
+    Promise.all(BREAKDOWNS.map((b) => soft(rows(token, vars, b.ds, b.f, b.q)))),
   ]);
 
   if (logs.ok) for (const b of logs.value.result?.breakdown || []) add(series.logs_ingest, String(b.bin).slice(0, 10), b.eventSize);
@@ -170,13 +219,18 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
   if (SOURCES.every((s) => s.label || s.ids.every((id) => failed[id]))) throw new ApiError(`Cloudflare analytics refused the token: ${failed.workers_requests}`, 502);
 
   const meters = METERS.filter((m) => !failed[m.id]).map((m) => computeMeter(m, series[m.id], now, cycle));
+  const byResource = BREAKDOWNS.map((b, i) => {
+    if (!resources[i].ok) warnings.push(`${b.label}: ${resources[i].error}`);
+    else if (resources[i].value.length >= MAX_ROWS) warnings.push(`${b.label} returned the maximum number of rows, so it may read low.`);
+    return breakdown(b, resources[i], stock, failed, days);
+  }).filter((r) => r.total);
   return {
     fetchedAt: new Date(now).toISOString(),
     account, accounts, planFee: PLAN_FEE,
     cycle: { start: isoDay(cycle.start), end: isoDay(cycle.end), source: fresh ? "billing" : "setting", elapsed: Math.min(1, (now - cycle.start) / (cycle.end - cycle.start)) },
     meters,
     unavailable: METERS.filter((m) => failed[m.id]).map((m) => ({ name: `${m.product} ${m.name.toLowerCase()}`, reason: failed[m.id] })),
-    warnings, notMeasured: NOT_MEASURED,
+    warnings, notMeasured: NOT_MEASURED, resources: byResource,
     scripts: scripts.ok ? scripts.value.map((r) => ({ name: !r.dimensions.scriptName || r.dimensions.scriptName === "__unknown__" ? "Not named by Cloudflare" : r.dimensions.scriptName, requests: r.sum.requests, cpuMs: r.sum.cpuTimeUs / 1000, errors: r.sum.errors })) : [],
     billing: billing ? { total: billing.total, currency: billing.currency, services: billing.services } : null,
     billingError: billingRes.ok ? null : billingRes.status === 401 || billingRes.status === 403 ? "Add Billing: Read to the token to show what Cloudflare has billed." : billingRes.error,

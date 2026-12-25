@@ -31,3 +31,25 @@ test("domains without data are kept and marked", async () => {
   const d = await fetchDomains({ token: "x", account, now });
   assert.equal(d.domains.length, 5); assert.equal(d.domains.at(-1).requests, null);
 });
+test("says which database, bucket and namespace is using it", async () => {
+  const [d1, r2, kv] = (await run()).resources;
+  assert.deepEqual([d1.product, r2.product, kv.product], ["D1", "R2", "KV"]);
+  assert.equal(d1.total, 2); assert.equal(d1.rows[0].values.d1_rows_read, 7.1e8); assert.equal(d1.rows[0].values.d1_storage, 1.9e9 + 24e7);
+  assert.deepEqual(r2.rows.map((x) => x.name), ["media", "backups", ""]);
+  assert.equal(r2.rows[0].values.r2_class_a, 4.9e5); assert.equal(r2.rows[0].values.r2_class_b, 1.1e7);
+  assert.equal(kv.rows[0].values.kv_lists, 3200);
+  assert.equal(kv.total, 1); assert.ok(kv.rows[0].values.kv_storage > 0);
+});
+test("a breakdown that cannot be read shows nothing as zero", async () => {
+  const d = await run({ deny: ["d1AnalyticsAdaptiveGroups"] });
+  const d1 = d.resources.find((r) => r.product === "D1");
+  assert.equal(d1.rows[0].values.d1_rows_read, null); assert.ok(d1.rows[0].values.d1_storage > 0);
+  assert.ok(d.warnings.some((w) => w.startsWith("D1 by database:")));
+});
+test("the usage request stays within the Free plan's 50 subrequests", async () => {
+  let calls = 0;
+  const mock = mockFetch();
+  globalThis.fetch = (...a) => (calls++, mock(...a));
+  await fetchUsage({ token: "x", accounts: [account], account, billingDay: 1, now });
+  assert.ok(calls + 10 < 50, `${calls} calls, plus up to 10 to list accounts`);
+});

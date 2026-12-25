@@ -1,14 +1,22 @@
 // A stand-in for the Cloudflare API with invented numbers, shaped like the real responses.
 const daysBetween = (a, b) => { const o = []; for (let t = Date.parse(a.slice(0, 10)); t <= Date.parse(b.slice(0, 10)); t += 864e5) o.push(new Date(t).toISOString().slice(0, 10)); return o; };
 const wave = (i, base) => Math.round(base * (1 + 0.35 * Math.sin(i * 1.3) + 0.2 * Math.cos(i * 0.7)));
+const DB1 = "00000000-demo-4000-8000-000000000001", DB2 = "00000000-demo-4000-8000-000000000002", KV1 = "000000000000000000000000demo0001", KV1_DASHED = "00000000-0000-0000-0000-0000demo0001";
+// Totals per database, bucket and namespace, for the queries that are grouped without dates.
+const usage = (dim, name, sum, actionType) => ({ dimensions: { [dim]: name, ...(actionType && { actionType }) }, sum });
+const BY_RESOURCE = {
+  d1AnalyticsAdaptiveGroups: [usage("databaseId", DB1, { rowsRead: 7.1e8, rowsWritten: 1.9e6 }), usage("databaseId", DB2, { rowsRead: 6.5e7, rowsWritten: 2.1e5 })],
+  r2OperationsAdaptiveGroups: [usage("bucketName", "media", { requests: 4.9e5 }, "PutObject"), usage("bucketName", "media", { requests: 1.1e7 }, "GetObject"), usage("bucketName", "backups", { requests: 3.5e4 }, "PutObject"), usage("bucketName", "", { requests: 120 }, "ListBuckets")],
+  kvOperationsAdaptiveGroups: [["read", 4.9e6], ["write", 4.4e4], ["delete", 1400], ["list", 3200]].map(([a, v]) => usage("namespaceId", KV1, { requests: v }, a)),
+};
 const DS = {
   workersInvocationsAdaptive: (d, i) => [{ dimensions: { date: d }, sum: { requests: wave(i, 520_000), cpuTimeUs: wave(i, 1_450_000) * 1000 } }],
   pagesFunctionsInvocationsAdaptiveGroups: (d, i) => [{ dimensions: { date: d }, sum: { requests: wave(i, 9000) } }],
   workersBuildsBuildMinutesAdaptiveGroups: (d, i) => [{ dimensions: { date: d }, sum: { buildMinutes: wave(i, 24) } }],
   kvOperationsAdaptiveGroups: (d, i) => [["read", 210_000], ["write", 1900], ["delete", 60], ["list", 140]].map(([a, v]) => ({ dimensions: { date: d, actionType: a }, sum: { requests: wave(i, v) } })),
-  kvStorageAdaptiveGroups: (d, i) => [{ dimensions: { date: d, namespaceId: "n1" }, max: { byteCount: 4.1e8 + i * 2e6 } }],
+  kvStorageAdaptiveGroups: (d, i) => [{ dimensions: { date: d, namespaceId: KV1_DASHED }, max: { byteCount: 4.1e8 + i * 2e6 } }],
   d1AnalyticsAdaptiveGroups: (d, i) => [{ dimensions: { date: d }, sum: { rowsRead: wave(i, 31e6), rowsWritten: wave(i, 84_000) } }],
-  d1StorageAdaptiveGroups: (d, i) => [{ dimensions: { date: d, databaseId: "d1" }, max: { databaseSizeBytes: 2.2e9 + i * 1e7 } }],
+  d1StorageAdaptiveGroups: (d, i) => [{ dimensions: { date: d, databaseId: DB1 }, max: { databaseSizeBytes: 1.9e9 + i * 1e7 } }, { dimensions: { date: d, databaseId: DB2 }, max: { databaseSizeBytes: 3e8 } }],
   r2OperationsAdaptiveGroups: (d, i) => [["PutObject", 21_000], ["GetObject", 460_000], ["DeleteObject", 900]].map(([a, v]) => ({ dimensions: { date: d, actionType: a, storageClass: "Standard" }, sum: { requests: wave(i, v) } })),
   r2StorageAdaptiveGroups: (d, i) => [{ dimensions: { date: d, bucketName: "media", storageClass: "Standard" }, max: { payloadSize: 41e9 + i * 2e8, metadataSize: 1e7 } }],
   queueMessageOperationsAdaptiveGroups: (d, i) => [{ dimensions: { date: d }, sum: { billableOperations: wave(i, 12_000) } }],
@@ -31,6 +39,7 @@ export function mockFetch({ billing = "denied", deny = [] } = {}) {
       if (deny.includes("graphql") || deny.includes(ds)) return Response.json({ data: null, errors: [{ message: "not authorized for that account" }] });
       let rows;
       if (query.includes("scriptName")) rows = [["shop-api", 7.9e6, 2.6, 41], ["image-resize", 3.1e6, 5.2, 7], ["webhooks", 1.6e6, 1.1, 0], ["cron-sync", 4.2e5, 9.8, 3]].map(([n, r, c, e]) => ({ dimensions: { scriptName: n }, sum: { requests: r, cpuTimeUs: r * c * 1000, errors: e } }));
+      else if (!/dimensions\{date/.test(query)) rows = BY_RESOURCE[ds] || [];
       else rows = daysBetween(v.from || v.fromDay, v.to || v.toDay).flatMap((d, i) => (DS[ds] ? DS[ds](d, i) : []));
       return Response.json({ data: { viewer: { accounts: [{ rows }] } }, errors: null });
     }
