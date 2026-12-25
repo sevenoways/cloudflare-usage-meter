@@ -64,13 +64,19 @@ Not measured: Containers, Workers Logpush, Workers Logs storage, Analytics Engin
 
 ## Updating your copy
 
-### In one click (GitHub)
+**On GitHub, open your copy and choose Actions > Update Usage Meter > Run workflow.** Your password, token and settings stay as they are, and Cloudflare deploys the new version by itself.
 
-Open your copy on GitHub, choose **Actions** > **Update Usage Meter** > **Run workflow**. It merges the latest release into your copy, keeps your settings and your own changes, runs the tests and commits the result. Cloudflare then deploys it. If your changes clash with the new version, or a test fails, it stops and changes nothing.
+<details>
+<summary>Update Usage Meter is not listed (needed once)</summary>
 
-If **Update Usage Meter** is not listed, add it once: in your copy choose **Add file** > **Create new file**, name it `.github/workflows/update.yml`, paste in the contents of [this file](https://github.com/sevenoways/cloudflare-usage-meter/blob/main/.github/workflows/update.yml) and commit.
+1. In your copy, choose **Add file** > **Create new file**.
+2. Name it `.github/workflows/update.yml`.
+3. Paste in the contents of [this file](https://github.com/sevenoways/cloudflare-usage-meter/blob/main/.github/workflows/update.yml) and commit.
 
-### By hand
+</details>
+
+<details>
+<summary>You use GitLab, or the update stopped because your own edits clash with it</summary>
 
 You need [Git](https://git-scm.com/downloads). Your secrets and settings in the Cloudflare dashboard are not touched.
 
@@ -106,6 +112,8 @@ You need [Git](https://git-scm.com/downloads). Your secrets and settings in the 
    git commit -m "Update to v1.2.0"
    git push
    ```
+
+</details>
 
 ## Common questions
 
