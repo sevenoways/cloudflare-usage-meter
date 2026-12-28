@@ -319,6 +319,16 @@ export async function fetchPrevious({ token, account, billingDay, now = Date.now
   };
 }
 
+/** This cycle up to the end of yesterday (UTC), for the daily alert check. */
+export async function fetchForAlert({ token, account, billingDay, now = Date.now() }) {
+  const { anchor } = await findCycle(token, account, billingDay, now);
+  const end = Math.floor(now / 86_400_000) * 86_400_000 - 1;
+  const cycle = { ...cycleFor(end, anchor), month: cycleFor(end, 1) };
+  const { series, failed } = await collect({ token, account, start: cycle.start, end });
+  if (SOURCES.every((s) => s.label || s.ids.every((id) => failed[id]))) throw new ApiError(`Cloudflare analytics refused the token: ${failed.workers_requests}`, 502);
+  return { cycle, end, series, failed };
+}
+
 /** Traffic per domain, last 30 days. Kept separate because large accounts need many calls. */
 export async function fetchDomains({ token, account, now = Date.now() }) {
   const MAX_PAGES = 6; // 300 domains: 6 list calls + 30 analytics calls stays under the Free plan's 50 subrequests

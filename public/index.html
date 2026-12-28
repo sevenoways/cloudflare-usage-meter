@@ -7,7 +7,15 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<main id="app"><p class="muted">Loading…</p></main>
+<main id="app">
+<div class="loading" role="status">
+<p class="muted"><span class="spinner"></span>Reading usage from Cloudflare…</p>
+<div aria-hidden="true">
+<div class="card top"><div><i class="sk"></i><i class="sk big"></i><i class="sk"></i></div><div><i class="sk"></i><i class="sk big"></i><i class="sk"></i></div><div><i class="sk"></i><i class="sk"></i><i class="sk wide"></i></div></div>
+<div class="card rows"><i class="sk"></i><i class="sk wide"></i><i class="sk wide"></i><i class="sk wide"></i><i class="sk wide"></i><i class="sk wide"></i></div>
+</div>
+</div>
+</main>
 <div id="tip" role="status" hidden></div>
 <script type="module" src="/app.js"></script>
 </body>

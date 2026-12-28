@@ -58,3 +58,11 @@ p.muted a{color:inherit}
 .link{min-height:32px}
 }
 @media(min-width:560px) and (max-width:860px){.scroll tr{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Loading: a spinner, and grey shapes where the figures will be. */
+.spinner{display:inline-block;width:.9em;height:.9em;margin-right:8px;vertical-align:-.1em;border:2px solid var(--line);border-top-color:var(--bar);border-radius:50%;animation:spin .8s linear infinite}
+.sk{display:block;width:55%;height:14px;margin:8px 0;border-radius:6px;background:linear-gradient(100deg,var(--track) 40%,var(--line) 50%,var(--track) 60%) 0 0/300% 100%;animation:shine 1.4s linear infinite}
+.sk.big{width:40%;height:34px}.sk.wide{width:100%}.rows .sk{margin:18px 0}
+@keyframes spin{to{transform:rotate(1turn)}}
+@keyframes shine{from{background-position:100% 0}to{background-position:0 0}}
+@media(prefers-reduced-motion:reduce){.spinner,.sk{animation:none}}

@@ -61,8 +61,27 @@ The Containers, Browser Run, Images, Stream and Hyperdrive figures are new and h
 
 ## Budget warning and CSV download
 
-- **Budget:** type a figure into **Monthly budget** on the Workers Paid view. The page tells you when the cost so far, or the projection, is above it. The figure is saved in that browser only, so set it again on another device. You see the warning when you open the page; nothing is emailed.
+- **Budget:** type a figure into **Monthly budget** on the Workers Paid view. The page tells you when the cost so far, or the projection, is above it. The figure is saved in that browser only, so set it again on another device. You see the warning when you open the page. To be told without opening it, set up [alerts](#alerts).
 - **CSV:** **Download CSV** saves what you are looking at, usage or domains, for a spreadsheet. The file holds your Worker, database, bucket or domain names, so take care where you share it.
+
+## Alerts
+
+Off unless you set them up. Once a day the Worker checks usage up to the end of yesterday (UTC) and sends a message to your Slack, Discord or other webhook when:
+
+- your estimated cost reaches your alert budget (Workers Paid)
+- a meter passes what the plan includes and starts to cost money (Workers Paid)
+- a meter goes over a limit (Free plan, when `DEFAULT_PLAN` is `free`)
+
+Each is reported on the day it is crossed. If the check itself fails, you get a message saying so.
+
+To set it up, open your Worker in the Cloudflare dashboard:
+
+1. Under **Settings → Variables and Secrets**, add a **secret** named `ALERT_WEBHOOK` with your webhook address (`https://…`).
+2. For a budget alert, add a second **secret** named `ALERT_BUDGET` with a figure in dollars, such as `20`. This is separate from the budget box on the dashboard, which stays in your browser. Use a secret for both, because plain variables added in the dashboard are removed by the next deploy.
+3. Under **Settings → Triggers → Cron Triggers**, add one that runs once a day, such as `0 6 * * *` (06:00 UTC). More than once a day repeats the messages. The Free plan allows 5 Cron Triggers per account.
+4. Open your dashboard and press **Send test alert**. This checks the webhook, not the trigger.
+
+Alerts follow one account: the one in `ACCOUNT_ID`, or the first the token can see. They are worked out without storing anything, so a day whose check does not run is not reported later.
 
 ## How the estimate works
 
@@ -168,7 +187,7 @@ No. The Deploy to Cloudflare button makes your own copy of the code. See [Updati
 - The API token stays in your account as a Worker secret and is never sent to the browser.
 - The dashboard refuses to load any data until a password or Cloudflare Access is set up. Changing the password signs everyone out.
 - Repeated password attempts from one address are slowed down and then blocked for a while. Cloudflare's limit is set to 5 a minute but is approximate, and more can get through, so use a long, unique password.
-- The Worker only reads. It has no database and sends nothing to anyone but Cloudflare.
+- The Worker only reads from Cloudflare and has no database. It sends nothing to anyone else unless you set up [alerts](#alerts), which send your account name and usage figures to the webhook address you choose.
 - To tell you about a new version, the dashboard page asks GitHub for the latest release number. Nothing about your account is sent, though GitHub sees your IP address, as with any visit.
 - For more than one person, [sign in with Cloudflare Access](#optional-sign-in-with-cloudflare-access).
 

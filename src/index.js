@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { AlertError, runAlerts } from "./alerts.js";
 import { fetchDomains, fetchPrevious, fetchUsage, listAccounts } from "./cloudflare.js";
 
 const COOKIE = "__Host-usage_meter";
@@ -105,7 +106,27 @@ async function passwordGate(req, env, url) {
   return null;
 }
 
+let testedAt = 0;
+
+// Sends a message to the owner's webhook on request. The custom header means another website cannot
+// make a signed-in browser do it: a cross-site request with that header is refused before it is sent.
+async function alertTest(req, env) {
+  if (req.headers.get("X-Usage-Meter") !== "alert-test") return json({ error: "Not allowed" }, 403);
+  if (Date.now() - testedAt < REFRESH_MS) return json({ error: "A test was just sent. Wait half a minute." }, 429);
+  testedAt = Date.now();
+  try {
+    await runAlerts(env, Date.now(), { test: true });
+    return json({ ok: true });
+  } catch (e) {
+    return json({ error: e instanceof AlertError ? e.message : "The test could not be sent." }, 502);
+  }
+}
+
 export default {
+  async scheduled(controller, env) {
+    await runAlerts(env, controller.scheduledTime);
+  },
+
   async fetch(req, env) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(req);
@@ -118,6 +139,7 @@ export default {
       const answer = await passwordGate(req, env, url);
       if (answer) return answer;
     }
+    if (url.pathname === "/api/alert-test" && req.method === "POST") return alertTest(req, env);
     if (req.method !== "GET") return json({ error: "Method not allowed" }, 405);
 
     try {
@@ -131,7 +153,7 @@ export default {
       const force = url.searchParams.has("refresh");
       if (url.pathname === "/api/usage") {
         const data = await cached(`usage:${account.id}`, force, () => fetchUsage({ token, accounts, account, billingDay: env.BILLING_DAY }));
-        return json({ ...data, access, defaultPlan: env.DEFAULT_PLAN === "free" ? "free" : "paid" });
+        return json({ ...data, access, alerts: Boolean(env.ALERT_WEBHOOK), defaultPlan: env.DEFAULT_PLAN === "free" ? "free" : "paid" });
       }
       if (url.pathname === "/api/previous") return json(await cached(`previous:${account.id}`, force, () => fetchPrevious({ token, account, billingDay: env.BILLING_DAY })));
       if (url.pathname === "/api/domains") return json(await cached(`domains:${account.id}`, force, () => fetchDomains({ token, account })));
