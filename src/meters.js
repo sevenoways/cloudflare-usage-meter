@@ -1,10 +1,13 @@
-// Allowances and prices, checked against developers.cloudflare.com on 25 Dec 2026.
+// Allowances and prices, checked against developers.cloudflare.com on 25 Dec 2026
+// (Containers, Browser Run, Images, Stream and Hyperdrive on 28 Dec 2026).
 // Prices are USD. When Cloudflare changes one, this is the only file to edit.
-const M = 1_000_000, B = 1_000_000_000;
+const M = 1_000_000, B = 1_000_000_000, GiB = 2 ** 30, HOUR = 3600;
 
 // flow: adds up over the cycle. storage: daily peak, billed as GB-month (sum of daily peaks / 30).
 // paid: { included, unit, price } -> price is charged per started `unit` above `included`.
 // free: { limit, per } -> per is "day", "month" or "total".
+// running: Cloudflare reports a total that builds up over the month, so the latest value is the usage.
+// calendar: counted by calendar month rather than by billing cycle.
 export const METERS = [
   { id: "workers_requests", product: "Workers", name: "Requests", fmt: "count", paid: { included: 10 * M, unit: M, price: 0.30 }, free: { limit: 100_000, per: "day" }, note: "Includes Pages Functions." },
   { id: "workers_cpu", product: "Workers", name: "CPU time", fmt: "ms", paid: { included: 30 * M, unit: M, price: 0.02 }, note: "Pages Functions CPU is not reported by Cloudflare's analytics, so it is not in this figure." },
@@ -34,10 +37,20 @@ export const METERS = [
   { id: "ai_neurons", product: "Workers AI", name: "Neurons", fmt: "count", paid: { includedPerDay: 10_000, unit: 1000, price: 0.011 }, free: { limit: 10_000, per: "day" }, note: "The 10,000 allowance resets daily and does not roll over." },
   { id: "vectorize_queried", product: "Vectorize", name: "Queried dimensions", fmt: "count", paid: { included: 50 * M, unit: M, price: 0.01 }, free: { limit: 30 * M, per: "month" } },
   { id: "vectorize_stored", product: "Vectorize", name: "Stored dimensions", kind: "storage", fmt: "count", paid: { included: 10 * M, unit: 100 * M, price: 0.05 }, free: { limit: 5 * M, per: "total" } },
+  { id: "containers_cpu", product: "Containers", name: "CPU time", fmt: "vcpus", per: "vCPU-second", paid: { included: 375 * 60, unit: 1, price: 0.00002 } },
+  { id: "containers_memory", product: "Containers", name: "Memory", fmt: "gibs", per: "GiB-second", paid: { included: 25 * HOUR * GiB, unit: GiB, price: 0.0000025 } },
+  { id: "containers_disk", product: "Containers", name: "Disk", fmt: "gbsec", per: "GB-second", paid: { included: 200 * HOUR * B, unit: B, price: 0.00000007 } },
+  { id: "containers_egress", product: "Containers", name: "Data out, North America and Europe", fmt: "bytes", paid: { included: 1000 * B, unit: B, price: 0.025 } },
+  { id: "containers_egress_oc", product: "Containers", name: "Data out, Oceania", fmt: "bytes", paid: { included: 500 * B, unit: B, price: 0.05 } },
+  { id: "containers_egress_other", product: "Containers", name: "Data out, elsewhere", fmt: "bytes", paid: { included: 500 * B, unit: B, price: 0.04 }, note: "Korea and Taiwan are charged at the Oceania rate but counted here, so this can read low for them." },
+  { id: "browser_time", product: "Browser Run", name: "Browser hours", fmt: "hrs", per: "browser hour", paid: { included: 10 * HOUR * 1000, unit: HOUR * 1000, price: 0.09 }, free: { limit: 600_000, per: "day" }, note: "The charge for running many browsers at once is not included." },
+  { id: "images_transforms", product: "Images", name: "Unique transformations", fmt: "count", kind: "running", calendar: true, paid: { included: 5000, unit: 1000, price: 0.5 }, free: { limit: 5000, per: "month" }, note: "Counted by calendar month. On the Images Free plan new transformations stop at 5,000 and nothing is charged. Stored and delivered images are not measured." },
+  { id: "stream_minutes", product: "Stream", name: "Minutes delivered", fmt: "count", per: "minute", paid: { included: 0, unit: 1, price: 0.001 }, note: "Cloudflare samples this figure, so your invoice may differ. Stored video is prepaid and not measured." },
+  { id: "hyperdrive_queries", product: "Hyperdrive", name: "Queries", fmt: "count", free: { limit: 100_000, per: "day" } },
 ];
 
 export const PLAN_FEE = 5;
-export const NOT_MEASURED = ["Containers", "Workers Logpush", "Workers Logs storage", "Hyperdrive (free)", "Analytics Engine", "Key-value backed Durable Objects storage", "Images", "Stream", "Browser Run", "add-ons and zone plans"];
+export const NOT_MEASURED = ["Workers Logpush", "Workers Logs storage", "Analytics Engine", "Key-value backed Durable Objects storage", "stored and delivered Images", "stored Stream video", "Browser Run concurrency", "add-ons and zone plans"];
 
 const DAY = 86_400_000;
 export const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
@@ -66,24 +79,31 @@ export function overageCost(used, included, unit, price) {
 export function computeMeter(def, series, now, cycle) {
   const days = dayList(cycle.start, now);
   const daily = days.map((date) => ({ date, value: Number(series[date]) || 0 }));
-  const today = daily.at(-1)?.value || 0;
+  let today = daily.at(-1)?.value || 0;
   const cycleDays = Math.round((cycle.end - cycle.start) / DAY);
   // At least half a day, so the first hours of a cycle do not explode the projection.
   const elapsed = Math.max(0.5, (now - cycle.start) / DAY);
   const peak = daily.reduce((a, b) => (b.value > a.value ? b : a), { date: null, value: 0 });
-  const p = def.paid;
-  const price = p.changes && isoDay(now) >= p.changes.date ? p.changes.price : p.price;
+  const p = def.paid || {};
+  const price = !def.paid ? 0 : p.changes && isoDay(now) >= p.changes.date ? p.changes.price : p.price;
   let used, projected, cost, projectedCost, included = p.included;
 
   if (def.kind === "storage") {
     const sum = daily.reduce((a, d) => a + d.value, 0);
     used = sum / 30;
     projected = (sum + today * Math.max(0, cycleDays - daily.length)) / 30;
+  } else if (def.kind === "running") {
+    let latest = 0;
+    for (const d of daily) d.value = latest = Math.max(latest, d.value);
+    used = latest;
+    projected = (used / elapsed) * cycleDays;
   } else {
     used = daily.reduce((a, d) => a + d.value, 0);
     projected = (used / elapsed) * cycleDays;
   }
-  if (p.includedPerDay) {
+  if (!def.paid) {
+    cost = projectedCost = 0;
+  } else if (p.includedPerDay) {
     const over = daily.reduce((a, d) => a + Math.max(0, d.value - p.includedPerDay), 0);
     included = p.includedPerDay * cycleDays;
     cost = overageCost(over, 0, p.unit, price);
@@ -93,10 +113,11 @@ export function computeMeter(def, series, now, cycle) {
     projectedCost = overageCost(projected, included, p.unit, price);
   }
   const f = def.free;
+  if (def.kind === "running") today = used;
   const freeUsed = !f ? null : f.per === "day" || f.per === "total" ? today : used;
   return {
     id: def.id, product: def.product, name: def.name, fmt: def.fmt, kind: def.kind || "flow", note: def.note,
-    used, projected, included, perDay: Boolean(p.includedPerDay), unit: p.unit, price, cost, projectedCost,
+    used, projected, included, perDay: Boolean(p.includedPerDay), unit: p.unit, per: def.per, calendar: Boolean(def.calendar), onPaid: Boolean(def.paid), price, cost, projectedCost,
     today, peak, daily,
     free: f ? { ...f, used: freeUsed, peak: f.per === "day" ? peak : null } : null,
   };

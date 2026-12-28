@@ -41,3 +41,20 @@ svg .prev{fill:none;stroke:var(--warn);stroke-width:2;pointer-events:none}
 
 p.muted a{color:inherit}
 .notice.update{border-color:var(--bar)}.notice.update a{color:inherit}
+
+/* Narrow screens: rows become blocks instead of scrolling sideways. */
+@media(max-width:860px){
+.scroll table,.scroll tbody,.scroll td{display:block}
+.scroll thead,.scroll tr:has(th){display:none}
+.scroll tr{display:grid;grid-template-columns:minmax(0,1fr);column-gap:28px;padding:10px 0;border-bottom:1px solid var(--line)}
+.scroll tr:last-child{border-bottom:0}
+.scroll tr.group{padding:14px 0 0;border-bottom:0}
+.scroll td,.scroll td:first-child,.scroll td:last-child{border:0;padding:2px 0;width:auto;min-width:0;text-align:right;white-space:normal;overflow-wrap:anywhere}
+.scroll td:first-child,.scroll td[colspan],.scroll td.barcell{grid-column:1/-1;text-align:left}
+.scroll td:first-child{font-weight:600}
+.scroll td.hide{display:block}
+.scroll td[data-label]:not(.barcell)::before{content:attr(data-label);float:left;margin-right:12px;color:var(--mute);font-size:13px;font-weight:400;text-align:left}
+.scroll td.barcell{padding:6px 0}
+.link{min-height:32px}
+}
+@media(min-width:560px) and (max-width:860px){.scroll tr{grid-template-columns:repeat(2,minmax(0,1fr))}}

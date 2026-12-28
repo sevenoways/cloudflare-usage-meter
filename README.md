@@ -49,9 +49,11 @@ If a permission is missing, only the figures that need it are left out, and the 
 
 ## What it measures
 
-Workers and Pages Functions requests, Workers CPU time, Workers Logs, Workers Builds, KV, D1, R2 (Standard and Infrequent Access), Durable Objects, Queues, Workflows steps, Workers AI and Vectorize, plus traffic for up to 300 domains. D1, R2 and KV are also broken down by database, bucket and namespace.
+Workers and Pages Functions requests, Workers CPU time, Workers Logs, Workers Builds, KV, D1, R2 (Standard and Infrequent Access), Durable Objects, Queues, Workflows steps, Workers AI, Vectorize, Containers, Browser Run, Images transformations, Stream delivery and Hyperdrive, plus traffic for up to 300 domains. D1, R2 and KV are also broken down by database, bucket and namespace.
 
-Not measured: Containers, Workers Logpush, Workers Logs storage, Analytics Engine, key-value backed Durable Objects storage, Pages Functions CPU, Images, Stream, Browser Run, add-ons and zone plans.
+Not measured: Workers Logpush, Workers Logs storage, Analytics Engine, key-value backed Durable Objects storage, Pages Functions CPU, stored and delivered Images, stored Stream video, Browser Run concurrency, add-ons and zone plans.
+
+The Containers, Browser Run, Images, Stream and Hyperdrive figures are new and have not been checked against a real invoice. If one does not match yours, please [open an issue](https://github.com/sevenoways/cloudflare-usage-meter/issues/new/choose).
 
 ## Compare with last cycle
 
@@ -67,7 +69,7 @@ Not measured: Containers, Workers Logpush, Workers Logs storage, Analytics Engin
 - Overage is rounded up to the next billing unit, as Cloudflare does.
 - Storage is the sum of each day's peak divided by 30.
 - The projection assumes usage continues at the cycle's average pace, and storage stays at its latest level.
-- Prices were checked on 25 December 2026 and live in [`src/meters.js`](./src/meters.js).
+- Prices were checked on 25 and 28 December 2026 and live in [`src/meters.js`](./src/meters.js).
 - Cloudflare's analytics can be sampled, so treat costs as estimates. Your invoice is the final figure.
 - The billed-charges panel uses an API that Cloudflare marks as alpha, so it may change.
 

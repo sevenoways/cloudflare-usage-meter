@@ -21,8 +21,13 @@ const DS = {
   r2StorageAdaptiveGroups: (d, i) => [{ dimensions: { date: d, bucketName: "media", storageClass: "Standard" }, max: { payloadSize: 41e9 + i * 2e8, metadataSize: 1e7 } }],
   queueMessageOperationsAdaptiveGroups: (d, i) => [{ dimensions: { date: d }, sum: { billableOperations: wave(i, 12_000) } }],
   aiInferenceAdaptiveGroups: (d, i) => [{ dimensions: { date: d }, sum: { totalNeurons: wave(i, 8800) } }],
+  containersUsageAdaptiveGroups: (d, i) => [["weur", 1], ["oc", 0.2], ["apac", 0.1]].map(([region, share]) => ({ dimensions: { date: d, region }, sum: { cpuTimeSec: wave(i, 1400) * share, allocatedMemory: wave(i, 9000) * 2 ** 30 * share, allocatedDisk: wave(i, 40000) * 1e9 * share, txBytes: wave(i, 2e9) * share } })),
+  browserRenderingBrowserTimeUsageAdaptiveGroups: (d, i) => [{ dimensions: { date: d }, sum: { totalSessionDurationMs: wave(i, 1_800_000) } }],
+  imagesUniqueTransformationsAccumulatedSinceStartOfMonth: (d) => [{ date: d, transformations: Number(d.slice(8)) * 260 }],
+  streamMinutesViewedAdaptiveGroups: (d, i) => [{ dimensions: { date: d }, sum: { minutesViewed: wave(i, 90) } }],
+  hyperdriveQueriesAdaptiveGroups: (d, i) => [{ dimensions: { date: d }, count: wave(i, 21_000) }],
 };
-const older = (d, r) => (d < "2026-12-01" && r.sum ? { ...r, dimensions: { ...r.dimensions, date: d }, sum: Object.fromEntries(Object.entries(r.sum).map(([k, v]) => [k, Math.round(v * 0.8)])) } : { ...r, dimensions: { ...r.dimensions, date: d } });
+const older = (d, r) => (d < "2026-12-01" && r.sum ? { ...r, dimensions: { ...r.dimensions, date: d }, sum: Object.fromEntries(Object.entries(r.sum).map(([k, v]) => [k, Math.round(v * 0.8)])) } : r.dimensions ? { ...r, dimensions: { ...r.dimensions, date: d } } : r);
 const names = ["shop.example", "blog.example", "api.example", "docs.example", "parked.example"];
 // How far back each dataset goes, in days. Real accounts differ.
 const KEPT = { workersBuildsBuildMinutesAdaptiveGroups: 32 };
@@ -43,7 +48,7 @@ export function mockFetch({ billing = "denied", deny = [], kept = KEPT, logsFrom
       if (deny.includes("graphql") || deny.includes(ds)) return Response.json({ data: null, errors: [{ message: "not authorized for that account" }] });
       let rows;
       if (query.includes("scriptName")) rows = [["shop-api", 7.9e6, 2.6, 41], ["image-resize", 3.1e6, 5.2, 7], ["webhooks", 1.6e6, 1.1, 0], ["cron-sync", 4.2e5, 9.8, 3]].map(([n, r, c, e]) => ({ dimensions: { scriptName: n }, sum: { requests: r, cpuTimeUs: r * c * 1000, errors: e } }));
-      else if (!/dimensions\{date/.test(query)) rows = BY_RESOURCE[ds] || [];
+      else if (!/dimensions\{date|\{date transformations/.test(query)) rows = BY_RESOURCE[ds] || [];
       else rows = daysBetween(v.from || v.fromDay, v.to || v.toDay).flatMap((d, i) => (DS[ds] ? DS[ds](d, d < "2026-12-01" ? i * 0.8 : i).map((r) => older(d, r)) : []));
       return Response.json({ data: { viewer: { accounts: [{ rows }] } }, errors: null });
     }

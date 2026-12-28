@@ -9,9 +9,11 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(
 const n = (v, d = 0) => new Intl.NumberFormat("en", { maximumFractionDigits: d }).format(v);
 const compact = (v) => v < 10_000 ? n(v, v < 10 ? 1 : 0) : new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(v);
 const bytes = (v) => { for (const [u, s] of [["TB", 1e12], ["GB", 1e9], ["MB", 1e6], ["KB", 1e3]]) if (v >= s) return `${n(v / s, 2)} ${u}`; return `${n(v)} B`; };
-const val = (v, f) => f === "bytes" ? bytes(v) : f === "ms" ? `${compact(v)} ms` : f === "gbs" ? `${compact(v)} GB-s` : compact(v);
+// Raw units in, the units Cloudflare prices in out: [divisor, label].
+const TIMED = { vcpus: [60, "vCPU-min"], gibs: [3600 * 2 ** 30, "GiB-h"], gbsec: [3600e9, "GB-h"], hrs: [3.6e6, "h"] };
+const val = (v, f) => TIMED[f] ? `${v / TIMED[f][0] < 10 ? n(v / TIMED[f][0], 2) : compact(v / TIMED[f][0])} ${TIMED[f][1]}` : f === "bytes" ? bytes(v) : f === "ms" ? `${compact(v)} ms` : f === "gbs" ? `${compact(v)} GB-s` : compact(v);
 const usd = (v) => `$${v.toFixed(2)}`;
-const rate = (p) => `$${p >= 0.01 && Number.isInteger(Math.round(p * 1e6) / 1e4) ? p.toFixed(2) : p}`;
+const rate = (p) => `$${p >= 0.01 && Number.isInteger(Math.round(p * 1e6) / 1e4) ? p.toFixed(2) : p < 0.001 ? p.toFixed(10).replace(/0+$/, "") : p}`;
 const day = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 const pct = (r) => r > 0 && r < 0.001 ? "<0.1%" : `${n(r * 100, r < 0.1 ? 1 : 0)}%`;
 
@@ -57,7 +59,7 @@ function lastCycle(m) {
   const p = S.compare && S.previous?.meters.find((x) => x.id === m.id);
   if (!p) return null;
   const daily = p.daily.slice(0, m.daily.length), sum = daily.reduce((a, v) => a + v, 0);
-  return { daily, sameDays: m.kind === "storage" ? sum / 30 : sum, total: p.used, cost: p.cost };
+  return { daily, sameDays: m.kind === "storage" ? sum / 30 : m.kind === "running" ? daily.at(-1) || 0 : sum, total: p.used, cost: p.cost };
 }
 
 function lastCell(m) {
@@ -105,18 +107,31 @@ function row(m) {
     return `<tr>${name}<td class="num">${val(m.used, m.fmt)}${unit}</td>${lastCell(m)}<td class="num muted hide">${m.included ? val(m.included, m.fmt) : "None"}</td><td class="barcell">${m.included ? `${bar(r, p)}<div class="small muted"><span>${pct(r)}</span><span>${state(r, p, true)}</span></div>` : '<span class="small muted">Charged from the first unit</span>'}</td><td class="num">${usd(m.cost)}</td><td class="num">${usd(m.projectedCost)}</td></tr>`;
   }
   const f = m.free, r = f.used / f.limit, pk = f.peak ? f.peak.value / f.limit : 0;
-  const when = { day: "Today", month: "This cycle", total: "Stored now" }[f.per];
+  const when = m.calendar ? "This month" : { day: "Today", month: "This cycle", total: "Stored now" }[f.per];
   return `<tr>${name}<td class="num">${val(f.used, m.fmt)}</td><td class="num muted hide">${val(f.limit, m.fmt)}</td><td class="barcell">${bar(r)}<div class="small muted"><span>${pct(r)} · ${when}</span><span>${state(r, 0, false)}</span></div></td><td class="num ${pk > 1 ? "bad" : ""}">${f.peak ? `${pct(pk)}${f.peak.date ? ` on ${day(f.peak.date)}` : ""}` : "–"}</td></tr>`;
 }
 
+// The room inside a card: the page width less the page and card padding.
+const chartWidth = () => Math.round(Math.max(240, Math.min(1000, $app.clientWidth - (innerWidth > 860 ? 82 : 62))));
+
+// On narrow screens each table row becomes a block, so every value carries its column heading.
+function labelCells() {
+  for (const table of $app.querySelectorAll(".scroll table")) {
+    const heads = [...table.querySelectorAll("th")].map((th) => th.textContent);
+    for (const tr of table.querySelectorAll("tr:not(.group)")) [...tr.querySelectorAll("td")].forEach((td, i) => { if (i && td.colSpan === 1) td.dataset.label = heads[i]; });
+  }
+}
+
 function chart(m) {
-  const W = 1000, H = 220, L = 64, B = 24, top = 10, last = lastCycle(m)?.daily || [], max = Math.max(...m.daily.map((d) => d.value), ...last, 0);
+  // Drawn at the width it is shown, so the labels stay readable on a phone.
+  const W = chartWidth(), H = 220, L = W < 600 ? 52 : 64, B = 24, top = 10, last = lastCycle(m)?.daily || [], max = Math.max(...m.daily.map((d) => d.value), ...last, 0);
   if (!max) return `<p class="muted">No usage so far this cycle.</p>`;
-  const mag = 10 ** Math.floor(Math.log10(max)), ceil = [1, 2, 2.5, 5, 10].map((x) => x * mag).find((x) => x >= max * 0.9999);
+  // Round the axis in the units shown, so hours and minutes get round numbers too.
+  const scale = TIMED[m.fmt]?.[0] || 1, mag = 10 ** Math.floor(Math.log10(max / scale)), ceil = scale * [1, 2, 2.5, 5, 10].map((x) => x * mag).find((x) => x >= (max / scale) * 0.9999);
   const ih = H - B - top, slot = (W - L - 16) / m.daily.length, bw = Math.min(24, Math.max(2, slot - 2)), y = (v) => top + ih - (v / ceil) * ih;
-  const every = Math.ceil(m.daily.length / 8);
+  const every = Math.ceil(m.daily.length / Math.max(3, Math.min(8, Math.floor((W - L) / 64))));
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(m.product)} ${esc(m.name)} per day this cycle">
-  ${[0, 0.5, 1].map((t) => `<line class="grid" x1="${L}" x2="${W}" y1="${y(ceil * t)}" y2="${y(ceil * t)}"/><text x="${L - 8}" y="${y(ceil * t) + 4}" text-anchor="end">${val(ceil * t, m.fmt).replace(/ (ms|GB-s)$/, "")}</text>`).join("")}
+  ${[0, 0.5, 1].map((t) => `<line class="grid" x1="${L}" x2="${W}" y1="${y(ceil * t)}" y2="${y(ceil * t)}"/><text x="${L - 8}" y="${y(ceil * t) + 4}" text-anchor="end">${val(ceil * t, m.fmt).replace(/ (ms|GB-s|vCPU-min|GiB-h|GB-h|h)$/, "")}</text>`).join("")}
   ${m.daily.map((d, i) => { const x = L + i * slot + (slot - bw) / 2, h = (d.value / ceil) * ih, r = Math.min(4, h, bw / 2), b = top + ih;
     return `<g><rect class="hit" x="${L + i * slot}" y="${top}" width="${slot}" height="${ih}" data-tip="${day(d.date)}: ${val(d.value, m.fmt)}${i < last.length ? `, last cycle ${val(last[i], m.fmt)}` : ""}"/>${h > 0 ? `<path class="b" pointer-events="none" d="M${x},${b}V${b - h + r}Q${x},${b - h} ${x + r},${b - h}H${x + bw - r}Q${x + bw},${b - h} ${x + bw},${b - h + r}V${b}Z"/>` : ""}${i % every === 0 ? `<text x="${x + bw / 2}" y="${H - 4}" text-anchor="middle">${day(d.date)}</text>` : ""}</g>`; }).join("")}${last.length ? `<polyline class="prev" points="${last.map((v, i) => `${L + i * slot + slot / 2},${y(v)}`).join(" ")}"/>` : ""}</svg>${last.length ? '<p class="small muted">Bars: this cycle. Line: the same days of last cycle.</p>' : ""}
   <details class="small"><summary class="muted">Show as a table</summary><table><tr><th>Day (UTC)</th><th class="num">${m.kind === "storage" ? "Stored" : "Used"}</th>${last.length ? '<th class="num">Last cycle</th>' : ""}</tr>${m.daily.map((d, i) => `<tr><td>${day(d.date)}</td><td class="num">${val(d.value, m.fmt)}</td>${last.length ? `<td class="num">${i < last.length ? val(last[i], m.fmt) : ""}</td>` : ""}</tr>`).join("")}</table></details>`;
@@ -179,7 +194,7 @@ function download(name, rows) {
 
 function usageView(d) {
   const paid = S.plan === "paid";
-  const pool = d.meters.filter((m) => paid || m.free);
+  const pool = d.meters.filter((m) => (paid ? m.onPaid : m.free));
   const shown = pool.filter((m) => S.all || active(m)), idle = pool.length - pool.filter(active).length;
   const over = d.meters.reduce((a, m) => a + m.cost, 0), proj = d.meters.reduce((a, m) => a + m.projectedCost, 0);
   const groups = [...new Set(shown.map((m) => m.product))];
@@ -192,7 +207,7 @@ function usageView(d) {
     ? `<div><div class="muted">Estimated so far</div><div class="big">${usd(d.planFee + over)}</div><div class="small muted">${usd(d.planFee)} plan + ${usd(over)} extra usage</div></div><div><div class="muted">Projected for the cycle</div><div class="big">${usd(d.planFee + proj)}</div><div class="small muted">If usage carries on at this pace</div>${budgetView(d.planFee + over, d.planFee + proj, d.unavailable.length + d.warnings.length > 0)}${lastTotal(d)}</div>`
     : `<div><div class="muted">Limits close or over now</div><div class="big">${tight.length}</div><div class="small muted">${tight.length ? esc(tight.map((x) => `${x.product} ${x.name[0].toLowerCase()}${x.name.slice(1)}`).join(", ")) : "Everything is under 80%"}</div></div><div><div class="muted">Daily limits passed this cycle</div><div class="big">${wouldBreak.length}</div><div class="small muted">${wouldBreak.length ? esc(wouldBreak.map((x) => `${x.product} ${x.name[0].toLowerCase()}${x.name.slice(1)}`).join(", ")) : "No day went over a Free limit"}</div></div>`}${cyc}</section>
   <section class="card"><h2>${paid ? "Usage against the Workers Paid allowance" : "Usage against the Free plan limits"}</h2><div class="scroll"><table><thead><tr><th>Meter</th><th class="num">Used</th>${paid && S.compare ? '<th class="num">Last cycle</th>' : ""}<th class="num hide">${paid ? "Included" : "Limit"}</th><th>${paid ? "Share used (lighter: projected)" : "Share used"}</th>${paid ? '<th class="num">Extra so far</th><th class="num">Projected</th>' : '<th class="num">Busiest day</th>'}</tr></thead><tbody>${groups.map((g) => `<tr class="group"><td colspan="7">${esc(g)}</td></tr>${shown.filter((x) => x.product === g).map(row).join("")}`).join("") || '<tr><td colspan="7" class="muted">No usage so far this cycle.</td></tr>'}</tbody></table></div><p class="actions">${idle ? `<button id="all">${S.all ? "Hide" : "Show"} ${idle} unused meters</button>` : ""}<button id="compare" aria-pressed="${S.compare}" ${S.busy ? "disabled" : ""}>${S.compare ? "Hide last cycle" : "Compare with last cycle"}</button>${csvButton}</p>${lastNote()}</section>
-  <section class="card"><h2>${esc(m.product)}: ${esc(m.name[0].toLowerCase() + m.name.slice(1))} per day</h2>${chart(m)}<p class="small muted" style="margin-top:10px">${paid ? `Extra usage costs ${rate(m.price)} per ${m.unit === 1 ? "unit" : val(m.unit, m.fmt)}${m.kind === "storage" && m.fmt === "bytes" ? "-month" : ""}. ` : ""}${esc(m.note || "")}</p></section>
+  <section class="card"><h2>${esc(m.product)}: ${esc(m.name[0].toLowerCase() + m.name.slice(1))} per day</h2>${chart(m)}<p class="small muted" style="margin-top:10px">${paid ? `Extra usage costs ${rate(m.price)} per ${m.per || (m.unit === 1 ? "unit" : val(m.unit, m.fmt))}${m.kind === "storage" && m.fmt === "bytes" ? "-month" : ""}. ` : ""}${esc(m.note || "")}</p></section>
   ${paid ? `<section class="card"><h2>Billed by Cloudflare</h2>${d.billing ? `<p>Metered charges this period: <b>${n(d.billing.total, 2)} ${esc(d.billing.currency)}</b></p>${d.billing.services.length ? `<div class="scroll"><table><tr><th>Service</th><th class="num">Quantity</th><th class="num">Cost</th></tr>${d.billing.services.map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${compact(s.quantity)} ${esc(s.unit)}</td><td class="num">${n(s.cost, 2)}</td></tr>`).join("")}</table></div>` : ""}` : `<p class="muted">${esc(d.billingError)}</p>`}</section>` : ""}
   ${d.scripts.length ? `<section class="card"><h2>Workers by requests</h2><div class="scroll"><table><thead><tr><th>Worker</th><th class="num">Requests</th><th class="num">Share</th><th class="num">CPU time</th><th class="num">CPU per request</th><th class="num">Errors</th></tr></thead><tbody>${(() => { const t = d.scripts.reduce((a, s) => a + s.requests, 0); return d.scripts.slice(0, 25).map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${n(s.requests)}</td><td class="num">${pct(t ? s.requests / t : 0)}</td><td class="num">${compact(s.cpuMs)} ms</td><td class="num">${n(s.requests ? s.cpuMs / s.requests : 0, 2)} ms</td><td class="num">${n(s.errors)}</td></tr>`).join(""); })()}</tbody></table></div>${d.scripts.length > 25 ? `<p class="small muted">Showing the busiest 25 of ${d.scripts.length}.</p>` : ""}</section>` : ""}
   ${resourcesView(d.resources)}
@@ -213,7 +228,12 @@ function render() {
   <div class="tools">${d.accounts.length > 1 ? `<select id="acct" aria-label="Account">${d.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === d.account.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>` : ""}${seg("view", [["usage", "Usage"], ["domains", "Domains"]])}${S.view === "usage" ? seg("plan", [["paid", "Workers Paid"], ["free", "Free limits"]]) : ""}<button id="refresh" ${S.busy ? "disabled" : ""}>${S.busy ? "Refreshing…" : "Refresh"}</button>${demo ? "" : d.access ? '<a href="/cdn-cgi/access/logout">Sign out</a>' : '<button id="out">Sign out</button>'}</div></header>
   ${updateNotice(d.version)}${S.notice ? `<p class="notice" role="alert">${esc(S.notice)}</p>` : ""}${problems.length ? `<details class="notice small"><summary>${problems.length} ${problems.length === 1 ? "figure is" : "figures are"} missing or incomplete</summary><ul>${problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></details>` : ""}
   ${S.view === "usage" ? usageView(d) : domainsView()}`;
+  drawnWidth = chartWidth();
+  labelCells();
 }
+
+let drawnWidth = 0;
+addEventListener("resize", () => { if (S.data && $app.querySelector("header") && chartWidth() !== drawnWidth) render(); });
 
 $app.addEventListener("click", async (e) => {
   const b = e.target.closest("button"); if (!b) return;
@@ -241,10 +261,12 @@ $app.addEventListener("click", async (e) => {
 });
 $app.addEventListener("change", (e) => { if (e.target.id === "budget") { store.set(budgetKey(), e.target.value); render(); } });
 $app.addEventListener("change", (e) => { if (e.target.id === "acct") { S.account = e.target.value; store.set("account", S.account); S.domains = null; load(); } });
-$app.addEventListener("pointermove", (e) => {
+function showTip(e) {
   const t = e.target.dataset?.tip; $tip.hidden = !t; if (!t) return;
   $tip.textContent = t; $tip.style.left = `${Math.min(e.clientX + 12, innerWidth - $tip.offsetWidth - 8)}px`; $tip.style.top = `${e.clientY - 36}px`;
-});
+}
+$app.addEventListener("pointermove", showTip);
+$app.addEventListener("pointerdown", showTip);
 $app.addEventListener("pointerleave", () => { $tip.hidden = true; });
 load();
 checkLatest();

@@ -58,7 +58,24 @@ const SOURCES = [
   { ids: ["ai_neurons"], ds: "aiInferenceAdaptiveGroups", f: D, q: "sum{totalNeurons} dimensions{date}", map: (r, s) => add(s.ai_neurons, r.dimensions.date, r.sum.totalNeurons) },
   { ids: ["vectorize_queried"], ds: "vectorizeV2QueriesAdaptiveGroups", f: T, q: "sum{queriedVectorDimensions} dimensions{date}", map: (r, s) => add(s.vectorize_queried, r.dimensions.date, r.sum.queriedVectorDimensions) },
   { ids: ["vectorize_stored"], ds: "vectorizeV2StorageAdaptiveGroups", f: D, q: "max{storedVectorDimensions} dimensions{date indexName}", stock: (r) => ["vectorize_stored", r.dimensions.indexName, r.max.storedVectorDimensions] },
+  { ids: ["containers_cpu", "containers_memory", "containers_disk", "containers_egress", "containers_egress_oc", "containers_egress_other"], ds: "containersUsageAdaptiveGroups", f: D, q: "sum{cpuTimeSec allocatedMemory allocatedDisk txBytes} dimensions{date region}",
+    map: (r, s) => {
+      const { date, region } = r.dimensions;
+      add(s.containers_cpu, date, r.sum.cpuTimeSec); add(s.containers_memory, date, r.sum.allocatedMemory); add(s.containers_disk, date, r.sum.allocatedDisk);
+      add(s[egressMeter(region)], date, r.sum.txBytes);
+    } },
+  { ids: ["browser_time"], ds: "browserRenderingBrowserTimeUsageAdaptiveGroups", f: D, q: "sum{totalSessionDurationMs} dimensions{date}", map: (r, s) => add(s.browser_time, r.dimensions.date, r.sum.totalSessionDurationMs) },
+  { ids: ["images_transforms"], ds: "imagesUniqueTransformationsAccumulatedSinceStartOfMonth", f: D, q: "date transformations", month: true, map: (r, s) => add(s.images_transforms, r.date, r.transformations) },
+  { ids: ["stream_minutes"], ds: "streamMinutesViewedAdaptiveGroups", f: D, q: "sum{minutesViewed} dimensions{date}", map: (r, s) => add(s.stream_minutes, r.dimensions.date, r.sum.minutesViewed) },
+  { ids: ["hyperdrive_queries"], ds: "hyperdriveQueriesAdaptiveGroups", f: D, q: "count dimensions{date}", map: (r, s) => add(s.hyperdrive_queries, r.dimensions.date, r.count) },
 ];
+
+// Containers data out is priced by where it leaves from.
+function egressMeter(region) {
+  const r = String(region || "").toLowerCase();
+  if (["enam", "wnam", "eeur", "weur"].includes(r)) return "containers_egress";
+  return r === "oc" ? "containers_egress_oc" : "containers_egress_other";
+}
 
 const r2Class = (action) => (CLASS_A.has(action) ? "a" : CLASS_B.has(action) ? "b" : null);
 
@@ -200,7 +217,9 @@ async function collect({ token, account, start, end, skip = () => "" }) {
     soft(cf(token, `/accounts/${account.id}/workers/observability/usage?from=${start}&to=${end}`)),
     Promise.all(SOURCES.map(async (src) => {
       const why = skip(src.ds);
-      const r = why ? { ok: false, error: why } : await soft(rows(token, vars, src.ds, src.f, src.q));
+      // Calendar-month figures are asked for from the 1st, whatever day the billing cycle starts.
+      const range = src.month ? { ...vars, fromDay: isoDay(cycleFor(end, 1).start) } : vars;
+      const r = why ? { ok: false, error: why } : await soft(rows(token, range, src.ds, src.f, src.q));
       if (!r.ok) {
         if (src.label) warnings.push(`${src.label}: ${r.error}`);
         else for (const id of src.ids) failed[id] = r.error;
@@ -236,7 +255,7 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
   // Nothing readable at all means the token is wrong, which is an error and not a page of zeros.
   if (SOURCES.every((s) => s.label || s.ids.every((id) => failed[id]))) throw new ApiError(`Cloudflare analytics refused the token: ${failed.workers_requests}`, 502);
 
-  const meters = METERS.filter((m) => !failed[m.id]).map((m) => computeMeter(m, series[m.id], now, cycle));
+  const meters = METERS.filter((m) => !failed[m.id]).map((m) => computeMeter(m, series[m.id], now, m.calendar ? cycleFor(now, 1) : cycle));
   const byResource = BREAKDOWNS.map((b, i) => {
     if (!resources[i].ok) warnings.push(`${b.label}: ${resources[i].error}`);
     else if (resources[i].value.length >= MAX_ROWS) warnings.push(`${b.label} returned the maximum number of rows, so it may read low.`);
@@ -282,6 +301,12 @@ export async function fetchPrevious({ token, account, billingDay, now = Date.now
   const first = Object.keys(series.logs_ingest).sort()[0];
   if (logs.from && isoDay(cycle.start) < logs.from) failed.logs_ingest ||= `Cloudflare has billed Workers Logs only since ${logs.from}`;
   else if (!first || first > isoDay(cycle.start + 86_400_000)) failed.logs_ingest ||= "Cloudflare did not return the whole of last cycle";
+
+  // A calendar-month figure only lines up with a cycle that starts on the 1st, and no rows is not the same as none used.
+  for (const m of METERS.filter((x) => x.calendar)) {
+    if (new Date(cycle.start).getUTCDate() !== 1) failed[m.id] ||= "Cloudflare counts this by calendar month, so it cannot be set against your billing cycle";
+    else if (!Object.keys(series[m.id]).length) failed[m.id] ||= "Cloudflare returned nothing for last month";
+  }
 
   return {
     cycle: { start: isoDay(cycle.start), end: isoDay(cycle.end) },
