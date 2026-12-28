@@ -1,3 +1,5 @@
+import { toCsv, usageRows, domainRows } from "./csv.js";
+
 const $app = document.getElementById("app"), $tip = document.getElementById("tip");
 const demo = new URLSearchParams(location.search).has("demo");
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
@@ -118,6 +120,27 @@ function updateNotice(version) {
   return `<p class="notice update" role="status"><b>Version ${esc(S.latest)} is available.</b> You have ${esc(version)}. <a href="${REPO}#updating-your-copy" target="_blank" rel="noopener">How to update</a> · <a href="${REPO}/releases/latest" target="_blank" rel="noopener">What's new</a></p>`;
 }
 
+// The budget is kept in this browser, one per account. It changes nothing on the server.
+const budgetKey = () => `budget:${S.account}`;
+const budget = () => { const v = Number(store.get(budgetKey())); return v > 0 ? v : 0; };
+
+function budgetView(soFar, projected, incomplete) {
+  const b = budget();
+  const msg = !b ? "" : soFar > b ? `<span class="bad">Over your ${usd(b)} budget by ${usd(soFar - b)}</span>`
+    : projected > b ? `<span class="warn">On course to go over your ${usd(b)} budget by ${usd(projected - b)}</span>`
+    : `<span class="muted">Within your ${usd(b)} budget</span>`;
+  return `<div class="budget small"><label for="budget" class="muted">Monthly budget $</label><input id="budget" type="number" min="0" step="any" inputmode="decimal" placeholder="None" value="${b || ""}"></div>${b ? `<div class="small" role="status">${msg}${incomplete ? ' <span class="muted">Some figures are missing, so the real total may be higher.</span>' : ""}</div>` : ""}`;
+}
+
+const csvButton = '<button id="csv">Download CSV</button>';
+function download(name, rows) {
+  const a = document.createElement("a");
+  // The leading byte order mark makes Excel read the file as UTF-8.
+  a.href = URL.createObjectURL(new Blob(["\uFEFF", toCsv(rows)], { type: "text/csv;charset=utf-8" }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 function usageView(d) {
   const paid = S.plan === "paid";
   const pool = d.meters.filter((m) => paid || m.free);
@@ -130,9 +153,9 @@ function usageView(d) {
   const wouldBreak = pool.filter((x) => x.free?.peak && x.free.peak.value > x.free.limit);
   const cyc = `<div><div class="muted">Billing cycle</div><div><b>${day(d.cycle.start)}</b> to <b>${day(d.cycle.end)}</b></div><div class="cycle">${bar(d.cycle.elapsed)}</div><div class="small muted">${pct(d.cycle.elapsed)} through${d.cycle.source === "setting" ? " · start day comes from the BILLING_DAY setting" : ""}</div></div>`;
   return `<section class="card top">${paid
-    ? `<div><div class="muted">Estimated so far</div><div class="big">${usd(d.planFee + over)}</div><div class="small muted">${usd(d.planFee)} plan + ${usd(over)} extra usage</div></div><div><div class="muted">Projected for the cycle</div><div class="big">${usd(d.planFee + proj)}</div><div class="small muted">If usage carries on at this pace</div></div>`
+    ? `<div><div class="muted">Estimated so far</div><div class="big">${usd(d.planFee + over)}</div><div class="small muted">${usd(d.planFee)} plan + ${usd(over)} extra usage</div></div><div><div class="muted">Projected for the cycle</div><div class="big">${usd(d.planFee + proj)}</div><div class="small muted">If usage carries on at this pace</div>${budgetView(d.planFee + over, d.planFee + proj, d.unavailable.length + d.warnings.length > 0)}</div>`
     : `<div><div class="muted">Limits close or over now</div><div class="big">${tight.length}</div><div class="small muted">${tight.length ? esc(tight.map((x) => `${x.product} ${x.name[0].toLowerCase()}${x.name.slice(1)}`).join(", ")) : "Everything is under 80%"}</div></div><div><div class="muted">Daily limits passed this cycle</div><div class="big">${wouldBreak.length}</div><div class="small muted">${wouldBreak.length ? esc(wouldBreak.map((x) => `${x.product} ${x.name[0].toLowerCase()}${x.name.slice(1)}`).join(", ")) : "No day went over a Free limit"}</div></div>`}${cyc}</section>
-  <section class="card"><h2>${paid ? "Usage against the Workers Paid allowance" : "Usage against the Free plan limits"}</h2><div class="scroll"><table><thead><tr><th>Meter</th><th class="num">Used</th><th class="num hide">${paid ? "Included" : "Limit"}</th><th>${paid ? "Share used (lighter: projected)" : "Share used"}</th>${paid ? '<th class="num">Extra so far</th><th class="num">Projected</th>' : '<th class="num">Busiest day</th>'}</tr></thead><tbody>${groups.map((g) => `<tr class="group"><td colspan="6">${esc(g)}</td></tr>${shown.filter((x) => x.product === g).map(row).join("")}`).join("") || '<tr><td colspan="6" class="muted">No usage so far this cycle.</td></tr>'}</tbody></table></div>${idle ? `<p style="margin-top:12px"><button id="all">${S.all ? "Hide" : "Show"} ${idle} unused meters</button></p>` : ""}</section>
+  <section class="card"><h2>${paid ? "Usage against the Workers Paid allowance" : "Usage against the Free plan limits"}</h2><div class="scroll"><table><thead><tr><th>Meter</th><th class="num">Used</th><th class="num hide">${paid ? "Included" : "Limit"}</th><th>${paid ? "Share used (lighter: projected)" : "Share used"}</th>${paid ? '<th class="num">Extra so far</th><th class="num">Projected</th>' : '<th class="num">Busiest day</th>'}</tr></thead><tbody>${groups.map((g) => `<tr class="group"><td colspan="6">${esc(g)}</td></tr>${shown.filter((x) => x.product === g).map(row).join("")}`).join("") || '<tr><td colspan="6" class="muted">No usage so far this cycle.</td></tr>'}</tbody></table></div><p class="actions">${idle ? `<button id="all">${S.all ? "Hide" : "Show"} ${idle} unused meters</button>` : ""}${csvButton}</p></section>
   <section class="card"><h2>${esc(m.product)}: ${esc(m.name[0].toLowerCase() + m.name.slice(1))} per day</h2>${chart(m)}<p class="small muted" style="margin-top:10px">${paid ? `Extra usage costs ${rate(m.price)} per ${m.unit === 1 ? "unit" : val(m.unit, m.fmt)}${m.kind === "storage" && m.fmt === "bytes" ? "-month" : ""}. ` : ""}${esc(m.note || "")}</p></section>
   ${paid ? `<section class="card"><h2>Billed by Cloudflare</h2>${d.billing ? `<p>Metered charges this period: <b>${n(d.billing.total, 2)} ${esc(d.billing.currency)}</b></p>${d.billing.services.length ? `<div class="scroll"><table><tr><th>Service</th><th class="num">Quantity</th><th class="num">Cost</th></tr>${d.billing.services.map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${compact(s.quantity)} ${esc(s.unit)}</td><td class="num">${n(s.cost, 2)}</td></tr>`).join("")}</table></div>` : ""}` : `<p class="muted">${esc(d.billingError)}</p>`}</section>` : ""}
   ${d.scripts.length ? `<section class="card"><h2>Workers by requests</h2><div class="scroll"><table><thead><tr><th>Worker</th><th class="num">Requests</th><th class="num">Share</th><th class="num">CPU time</th><th class="num">CPU per request</th><th class="num">Errors</th></tr></thead><tbody>${(() => { const t = d.scripts.reduce((a, s) => a + s.requests, 0); return d.scripts.slice(0, 25).map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${n(s.requests)}</td><td class="num">${pct(t ? s.requests / t : 0)}</td><td class="num">${compact(s.cpuMs)} ms</td><td class="num">${n(s.requests ? s.cpuMs / s.requests : 0, 2)} ms</td><td class="num">${n(s.errors)}</td></tr>`).join(""); })()}</tbody></table></div>${d.scripts.length > 25 ? `<p class="small muted">Showing the busiest 25 of ${d.scripts.length}.</p>` : ""}</section>` : ""}
@@ -144,7 +167,7 @@ function usageView(d) {
 function domainsView() {
   const d = S.domains;
   if (!d) return `<p class="muted">Loading domains…</p>`;
-  return `<section class="card"><h2>Domains, last 30 days</h2><p class="muted small">${n(d.shown)} of ${n(d.total)} domains${d.failed ? `. Traffic could not be read for ${n(d.failed)}` : ""}.</p><div class="scroll"><table><thead><tr><th>Domain</th><th>Plan</th><th class="num">Requests</th><th class="num">Cached</th><th class="num">Bandwidth</th><th class="num">Threats</th></tr></thead><tbody>${d.domains.map((z) => `<tr><td>${esc(z.name)}</td><td class="muted">${esc(z.plan)}</td>${z.requests === null ? '<td class="num muted" colspan="4">No data</td>' : `<td class="num">${n(z.requests)}</td><td class="num">${pct(z.requests ? z.cached / z.requests : 0)}</td><td class="num">${bytes(z.bytes)}</td><td class="num">${n(z.threats)}</td>`}</tr>`).join("")}</tbody></table></div></section>`;
+  return `<section class="card"><h2>Domains, last 30 days</h2><p class="muted small">${n(d.shown)} of ${n(d.total)} domains${d.failed ? `. Traffic could not be read for ${n(d.failed)}` : ""}.</p><div class="scroll"><table><thead><tr><th>Domain</th><th>Plan</th><th class="num">Requests</th><th class="num">Cached</th><th class="num">Bandwidth</th><th class="num">Threats</th></tr></thead><tbody>${d.domains.map((z) => `<tr><td>${esc(z.name)}</td><td class="muted">${esc(z.plan)}</td>${z.requests === null ? '<td class="num muted" colspan="4">No data</td>' : `<td class="num">${n(z.requests)}</td><td class="num">${pct(z.requests ? z.cached / z.requests : 0)}</td><td class="num">${bytes(z.bytes)}</td><td class="num">${n(z.threats)}</td>`}</tr>`).join("")}</tbody></table></div><p class="actions">${csvButton}</p></section>`;
 }
 
 function render() {
@@ -164,9 +187,14 @@ $app.addEventListener("click", async (e) => {
     S.view = b.dataset.view; S.notice = ""; render();
     if (S.view === "domains" && !S.domains) { try { S.domains = await api(`/api/domains${query()}`); } catch (x) { if (x.login) return login(); S.domains = null; S.view = "usage"; S.notice = `Could not load domains: ${x.message}`; } render(); }
   } else if (b.id === "all") { S.all = !S.all; render(); }
+  else if (b.id === "csv") {
+    if (S.view === "domains") download("usage-meter-domains.csv", domainRows(S.domains));
+    else download(`usage-meter-${S.plan}-${S.data.cycle.start}.csv`, usageRows(S.data, S.plan));
+  }
   else if (b.id === "refresh") load(true);
   else if (b.id === "out") { await api("/api/logout", { method: "POST" }).catch(() => {}); S.data = S.domains = null; login(); }
 });
+$app.addEventListener("change", (e) => { if (e.target.id === "budget") { store.set(budgetKey(), e.target.value); render(); } });
 $app.addEventListener("change", (e) => { if (e.target.id === "acct") { S.account = e.target.value; store.set("account", S.account); S.domains = null; load(); } });
 $app.addEventListener("pointermove", (e) => {
   const t = e.target.dataset?.tip; $tip.hidden = !t; if (!t) return;

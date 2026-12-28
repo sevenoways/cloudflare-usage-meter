@@ -53,6 +53,11 @@ Workers and Pages Functions requests, Workers CPU time, Workers Logs, Workers Bu
 
 Not measured: Containers, Workers Logpush, Workers Logs storage, Analytics Engine, key-value backed Durable Objects storage, Pages Functions CPU, Images, Stream, Browser Run, add-ons and zone plans.
 
+## Budget warning and CSV download
+
+- **Budget:** type a figure into **Monthly budget** on the Workers Paid view. The page tells you when the cost so far, or the projection, is above it. The figure is saved in that browser only, so set it again on another device. You see the warning when you open the page; nothing is emailed.
+- **CSV:** **Download CSV** saves what you are looking at, usage or domains, for a spreadsheet. The file holds your Worker, database, bucket or domain names, so take care where you share it.
+
 ## How the estimate works
 
 - Overage is rounded up to the next billing unit, as Cloudflare does.
