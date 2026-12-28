@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { fetchDomains, fetchUsage, listAccounts } from "./cloudflare.js";
+import { fetchDomains, fetchPrevious, fetchUsage, listAccounts } from "./cloudflare.js";
 
 const COOKIE = "__Host-usage_meter";
 const SESSION_DAYS = 30, CACHE_MS = 5 * 60_000, REFRESH_MS = 30_000, MIN_PASSWORD = 12;
@@ -133,6 +133,7 @@ export default {
         const data = await cached(`usage:${account.id}`, force, () => fetchUsage({ token, accounts, account, billingDay: env.BILLING_DAY }));
         return json({ ...data, access, defaultPlan: env.DEFAULT_PLAN === "free" ? "free" : "paid" });
       }
+      if (url.pathname === "/api/previous") return json(await cached(`previous:${account.id}`, force, () => fetchPrevious({ token, account, billingDay: env.BILLING_DAY })));
       if (url.pathname === "/api/domains") return json(await cached(`domains:${account.id}`, force, () => fetchDomains({ token, account })));
       return json({ error: "Not found" }, 404);
     } catch (e) {

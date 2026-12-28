@@ -22,25 +22,29 @@ const DS = {
   queueMessageOperationsAdaptiveGroups: (d, i) => [{ dimensions: { date: d }, sum: { billableOperations: wave(i, 12_000) } }],
   aiInferenceAdaptiveGroups: (d, i) => [{ dimensions: { date: d }, sum: { totalNeurons: wave(i, 8800) } }],
 };
+const older = (d, r) => (d < "2026-12-01" && r.sum ? { ...r, dimensions: { ...r.dimensions, date: d }, sum: Object.fromEntries(Object.entries(r.sum).map(([k, v]) => [k, Math.round(v * 0.8)])) } : { ...r, dimensions: { ...r.dimensions, date: d } });
 const names = ["shop.example", "blog.example", "api.example", "docs.example", "parked.example"];
-export function mockFetch({ billing = "denied", deny = [] } = {}) {
+// How far back each dataset goes, in days. Real accounts differ.
+const KEPT = { workersBuildsBuildMinutesAdaptiveGroups: 32 };
+export function mockFetch({ billing = "denied", deny = [], kept = KEPT, logsFrom = "" } = {}) {
   const ok = (result, extra = {}) => Response.json({ success: true, errors: [], result, ...extra });
   const no = () => Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 });
   return async (input, init) => {
     const url = new URL(input), p = url.pathname.replace("/client/v4", "");
     if (p === "/accounts") return ok([{ id: "acc1", name: "Demo account" }], { result_info: { total_pages: 1 } });
     if (p.endsWith("/billable-usage")) return billing === "denied" ? no() : ok(billing);
-    if (p.endsWith("/observability/usage")) return deny.includes("logs") ? no() : ok({ events: 1, breakdown: daysBetween(new Date(+url.searchParams.get("from")).toISOString(), new Date(+url.searchParams.get("to")).toISOString()).map((d, i) => ({ bin: `${d} 00:00:00`, dataset: "cloudflare-workers", service: "x", count: 1, eventSize: wave(i, 1.1e9) })) });
+    if (p.endsWith("/observability/usage")) return deny.includes("logs") ? no() : ok({ events: 1, breakdown: daysBetween(new Date(+url.searchParams.get("from")).toISOString(), new Date(+url.searchParams.get("to")).toISOString()).filter((d) => d >= logsFrom).map((d, i) => ({ bin: `${d} 00:00:00`, dataset: "cloudflare-workers", service: "x", count: 1, eventSize: wave(i, 1.1e9) })) });
     if (p === "/zones") return ok(names.map((name, i) => ({ id: `z${i}`, name, plan: { name: i ? "Free Website" : "Pro Website" } })), { result_info: { total_pages: 1, total_count: names.length } });
     if (p === "/graphql") {
       const { query, variables: v } = JSON.parse(init.body);
       if (v.ids) return Response.json({ data: { viewer: { zones: v.ids.filter((id) => id !== "z4").map((id, i) => ({ zoneTag: id, rows: [{ sum: { requests: 900_000 / (i + 1) ** 2, cachedRequests: 610_000 / (i + 1) ** 2, bytes: 4.2e10 / (i + 1) ** 2, threats: 120 * (4 - i) } }] })) } }, errors: null });
+      if (query.includes("settings{")) return Response.json({ data: { viewer: { accounts: [{ settings: Object.fromEntries([...query.matchAll(/(\w+)\{notOlderThan\}/g)].map(([, d]) => [d, { notOlderThan: (kept[d] || 90) * 86400 }])) }] } }, errors: null });
       const ds = query.match(/rows:(\w+)/)[1];
       if (deny.includes("graphql") || deny.includes(ds)) return Response.json({ data: null, errors: [{ message: "not authorized for that account" }] });
       let rows;
       if (query.includes("scriptName")) rows = [["shop-api", 7.9e6, 2.6, 41], ["image-resize", 3.1e6, 5.2, 7], ["webhooks", 1.6e6, 1.1, 0], ["cron-sync", 4.2e5, 9.8, 3]].map(([n, r, c, e]) => ({ dimensions: { scriptName: n }, sum: { requests: r, cpuTimeUs: r * c * 1000, errors: e } }));
       else if (!/dimensions\{date/.test(query)) rows = BY_RESOURCE[ds] || [];
-      else rows = daysBetween(v.from || v.fromDay, v.to || v.toDay).flatMap((d, i) => (DS[ds] ? DS[ds](d, i) : []));
+      else rows = daysBetween(v.from || v.fromDay, v.to || v.toDay).flatMap((d, i) => (DS[ds] ? DS[ds](d, d < "2026-12-01" ? i * 0.8 : i).map((r) => older(d, r)) : []));
       return Response.json({ data: { viewer: { accounts: [{ rows }] } }, errors: null });
     }
     return no();

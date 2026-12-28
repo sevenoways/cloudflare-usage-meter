@@ -53,6 +53,10 @@ Workers and Pages Functions requests, Workers CPU time, Workers Logs, Workers Bu
 
 Not measured: Containers, Workers Logpush, Workers Logs storage, Analytics Engine, key-value backed Durable Objects storage, Pages Functions CPU, Images, Stream, Browser Run, add-ons and zone plans.
 
+## Compare with last cycle
+
+**Compare with last cycle** adds last cycle's figures over the same number of days, draws them as a line on the daily chart, and shows what last cycle came to. Cloudflare keeps some data for only about a month, and Free accounts may keep less, so some meters can show a dash. A figure that cannot be read in full is left out, never shown as zero.
+
 ## Budget warning and CSV download
 
 - **Budget:** type a figure into **Monthly budget** on the Workers Paid view. The page tells you when the cost so far, or the projection, is above it. The figure is saved in that browser only, so set it again on another device. You see the warning when you open the page; nothing is emailed.

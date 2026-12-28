@@ -178,21 +178,29 @@ export async function listAccounts(token) {
   return out;
 }
 
-export async function fetchUsage({ token, accounts, account, billingDay, now = Date.now() }) {
+// The billing cycle containing `now`, from billing when the token can read it.
+async function findCycle(token, account, billingDay, now) {
   const billingRes = await soft(cf(token, `/accounts/${account.id}/billable-usage`));
   const billing = billingRes.ok ? summariseBilling(billingRes.value.result, now) : null;
   const periodStart = billing?.start ? Date.parse(billing.start) : NaN;
   const fresh = periodStart <= now && now - periodStart < 32 * 86_400_000;
-  const cycle = cycleFor(now, fresh ? new Date(periodStart).getUTCDate() : billingDay);
-  const days = dayList(cycle.start, now);
-  const vars = { account: account.id, from: new Date(cycle.start).toISOString(), to: new Date(now).toISOString(), fromDay: days[0], toDay: days.at(-1) };
+  const anchor = fresh ? new Date(periodStart).getUTCDate() : billingDay;
+  return { billingRes, billing, fresh, anchor, cycle: cycleFor(now, anchor) };
+}
 
+const logsError = (r) => (r.status === 401 || r.status === 403 ? `Add Workers Observability: Read to the token (Cloudflare said: ${r.error}, HTTP ${r.status})` : r.error);
+
+// Daily values for every meter between two moments. `skip` gives a reason not to ask for a dataset at all.
+async function collect({ token, account, start, end, skip = () => "" }) {
+  const days = dayList(start, end);
+  const vars = { account: account.id, from: new Date(start).toISOString(), to: new Date(end).toISOString(), fromDay: days[0], toDay: days.at(-1) };
   const series = Object.fromEntries(METERS.map((m) => [m.id, {}]));
   const failed = {}, warnings = [], stock = {};
-
-  const [, scripts, logs, resources] = await Promise.all([
+  const [logs] = await Promise.all([
+    soft(cf(token, `/accounts/${account.id}/workers/observability/usage?from=${start}&to=${end}`)),
     Promise.all(SOURCES.map(async (src) => {
-      const r = await soft(rows(token, vars, src.ds, src.f, src.q));
+      const why = skip(src.ds);
+      const r = why ? { ok: false, error: why } : await soft(rows(token, vars, src.ds, src.f, src.q));
       if (!r.ok) {
         if (src.label) warnings.push(`${src.label}: ${r.error}`);
         else for (const id of src.ids) failed[id] = r.error;
@@ -207,14 +215,23 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
       }
       for (const [id, points] of Object.entries(byMeter)) { stock[id] = points; series[id] = fillStock(points, days); }
     })),
+  ]);
+  if (logs.ok) for (const b of logs.value.result?.breakdown || []) add(series.logs_ingest, String(b.bin).slice(0, 10), b.eventSize);
+  else failed.logs_ingest = logsError(logs);
+  for (const m of METERS) if (m.from) for (const d of Object.keys(series[m.id])) if (d < m.from) delete series[m.id][d];
+  return { days, vars, series, failed, warnings, stock };
+}
+
+export async function fetchUsage({ token, accounts, account, billingDay, now = Date.now() }) {
+  const { billingRes, billing, fresh, cycle } = await findCycle(token, account, billingDay, now);
+  const days = dayList(cycle.start, now);
+  const vars = { account: account.id, from: new Date(cycle.start).toISOString(), to: new Date(now).toISOString(), fromDay: days[0], toDay: days.at(-1) };
+
+  const [{ series, failed, warnings, stock }, scripts, resources] = await Promise.all([
+    collect({ token, account, start: cycle.start, end: now }),
     soft(rows(token, vars, "workersInvocationsAdaptive", T, "sum{requests cpuTimeUs errors} dimensions{scriptName}", ",orderBy:[sum_requests_DESC]")),
-    soft(cf(token, `/accounts/${account.id}/workers/observability/usage?from=${cycle.start}&to=${now}`)),
     Promise.all(BREAKDOWNS.map((b) => soft(rows(token, vars, b.ds, b.f, b.q)))),
   ]);
-
-  if (logs.ok) for (const b of logs.value.result?.breakdown || []) add(series.logs_ingest, String(b.bin).slice(0, 10), b.eventSize);
-  else failed.logs_ingest = logs.status === 401 || logs.status === 403 ? `Add Workers Observability: Read to the token (Cloudflare said: ${logs.error}, HTTP ${logs.status})` : logs.error;
-  for (const m of METERS) if (m.from) for (const d of Object.keys(series[m.id])) if (d < m.from) delete series[m.id][d];
 
   // Nothing readable at all means the token is wrong, which is an error and not a page of zeros.
   if (SOURCES.every((s) => s.label || s.ids.every((id) => failed[id]))) throw new ApiError(`Cloudflare analytics refused the token: ${failed.workers_requests}`, 502);
@@ -235,6 +252,45 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
     scripts: scripts.ok ? scripts.value.map((r) => ({ name: !r.dimensions.scriptName || r.dimensions.scriptName === "__unknown__" ? "Not named by Cloudflare" : r.dimensions.scriptName, requests: r.sum.requests, cpuMs: r.sum.cpuTimeUs / 1000, errors: r.sum.errors })) : [],
     billing: billing ? { total: billing.total, currency: billing.currency, services: billing.services } : null,
     billingError: billingRes.ok ? null : billingRes.status === 401 || billingRes.status === 403 ? "Add Billing: Read to the token to show what Cloudflare has billed." : billingRes.error,
+  };
+}
+
+/**
+ * The whole of the billing cycle before this one. Asked for only when someone wants to compare.
+ * Cloudflare keeps some datasets for less time than others, and a query past that point could come back
+ * short, so anything that does not reach the start of that cycle is left out rather than read low.
+ */
+export async function fetchPrevious({ token, account, billingDay, now = Date.now() }) {
+  const { anchor, cycle: current } = await findCycle(token, account, billingDay, now);
+  const cycle = cycleFor(current.start - 1, anchor);
+  const end = cycle.end - 1;
+  const names = [...new Set(SOURCES.map((s) => s.ds))];
+  const settings = await cf(token, "/graphql", {
+    query: `query($account:string!){viewer{accounts(filter:{accountTag:$account}){settings{${names.map((d) => `${d}{notOlderThan}`).join(" ")}}}}}`,
+    variables: { account: account.id },
+  });
+  const kept = settings.data?.viewer?.accounts?.[0]?.settings;
+  if (!kept) throw new ApiError("The token cannot read analytics for this account", 403);
+  const skip = (ds) => {
+    const seconds = kept[ds]?.notOlderThan;
+    return seconds && now - seconds * 1000 <= cycle.start ? "" : `Cloudflare keeps ${seconds ? `${Math.floor(seconds / 86_400)} days` : "too little"} of this data`;
+  };
+  const { series, failed, warnings } = await collect({ token, account, start: cycle.start, end, skip });
+
+  // The logs service does not say how far back it goes, so part of a cycle counts as none of it.
+  const logs = METERS.find((m) => m.id === "logs_ingest");
+  const first = Object.keys(series.logs_ingest).sort()[0];
+  if (logs.from && isoDay(cycle.start) < logs.from) failed.logs_ingest ||= `Cloudflare has billed Workers Logs only since ${logs.from}`;
+  else if (!first || first > isoDay(cycle.start + 86_400_000)) failed.logs_ingest ||= "Cloudflare did not return the whole of last cycle";
+
+  return {
+    cycle: { start: isoDay(cycle.start), end: isoDay(cycle.end) },
+    meters: METERS.filter((m) => !failed[m.id]).map((m) => {
+      const c = computeMeter(m, series[m.id], end, cycle);
+      return { id: c.id, used: c.used, cost: c.cost, daily: c.daily.map((d) => d.value) };
+    }),
+    unavailable: METERS.filter((m) => failed[m.id]).map((m) => ({ id: m.id, name: `${m.product} ${m.name.toLowerCase()}`, reason: failed[m.id] })),
+    warnings,
   };
 }
 

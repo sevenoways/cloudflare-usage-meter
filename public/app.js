@@ -3,7 +3,7 @@ import { toCsv, usageRows, domainRows } from "./csv.js";
 const $app = document.getElementById("app"), $tip = document.getElementById("tip");
 const demo = new URLSearchParams(location.search).has("demo");
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
-const S = { data: null, domains: null, plan: null, view: "usage", meter: "workers_requests", account: store.get("account"), all: false, busy: false, notice: "", latest: "" };
+const S = { data: null, domains: null, plan: null, view: "usage", meter: "workers_requests", account: store.get("account"), compare: false, previous: null, all: false, busy: false, notice: "", latest: "" };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const n = (v, d = 0) => new Intl.NumberFormat("en", { maximumFractionDigits: d }).format(v);
@@ -16,7 +16,7 @@ const day = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { day:
 const pct = (r) => r > 0 && r < 0.001 ? "<0.1%" : `${n(r * 100, r < 0.1 ? 1 : 0)}%`;
 
 async function api(path, opts) {
-  if (demo) { const r = await fetch("/demo.json"); const d = await r.json(); return path.startsWith("/api/domains") ? d.domains : d.usage; }
+  if (demo) { const r = await fetch("/demo.json"); const d = await r.json(); return path.startsWith("/api/domains") ? d.domains : path.startsWith("/api/previous") ? d.previous : d.usage; }
   // When a Cloudflare Access session ends, Access answers with a redirect to its sign-in page. A reload follows it.
   const r = await fetch(path, { ...opts, redirect: "manual" });
   if (r.type === "opaqueredirect") throw new Error("Your sign-in has expired. Reload the page to sign in again.");
@@ -33,6 +33,8 @@ async function load(refresh) {
     S.account = S.data.account.id;
     S.plan ||= store.get("plan") || S.data.defaultPlan;
     S.notice = "";
+    S.previous = null;
+    if (S.compare) await loadPrevious(refresh);
     if (S.view === "domains") S.domains = await api(`/api/domains${query(refresh)}`);
   } catch (e) {
     S.busy = false;
@@ -42,6 +44,40 @@ async function load(refresh) {
     S.notice = `Could not refresh: ${e.message}`;
   }
   S.busy = false; render();
+}
+
+// Last cycle is extra: if it cannot be read, say so and keep this cycle on screen.
+async function loadPrevious(refresh) {
+  try { S.previous = await api(`/api/previous${query(refresh)}`); }
+  catch (e) { if (e.login) throw e; S.compare = false; S.notice = `Could not load last cycle: ${e.message}`; }
+}
+
+// Last cycle's figures for one meter over the same number of days as this cycle so far.
+function lastCycle(m) {
+  const p = S.compare && S.previous?.meters.find((x) => x.id === m.id);
+  if (!p) return null;
+  const daily = p.daily.slice(0, m.daily.length), sum = daily.reduce((a, v) => a + v, 0);
+  return { daily, sameDays: m.kind === "storage" ? sum / 30 : sum, total: p.used, cost: p.cost };
+}
+
+function lastCell(m) {
+  if (!S.compare) return "";
+  const p = lastCycle(m);
+  if (!p) return '<td class="num muted">–</td>';
+  const change = p.sameDays ? (m.used - p.sameDays) / p.sameDays : 0;
+  return `<td class="num">${val(p.sameDays, m.fmt)}${p.sameDays ? `<div class="small muted">now ${change >= 0.005 ? "+" : ""}${n(change * 100)}%</div>` : ""}</td>`;
+}
+
+function lastTotal(d) {
+  if (!S.compare || !S.previous) return "";
+  const costs = d.meters.map((m) => lastCycle(m)?.cost).filter((c) => c !== undefined), left = d.meters.length - costs.length;
+  return `<div class="small">Last cycle: <b>${usd(d.planFee + costs.reduce((a, c) => a + c, 0))}</b>${left ? ` <span class="muted">without ${left} ${left === 1 ? "meter" : "meters"} that cannot be compared</span>` : ""}</div>`;
+}
+
+function lastNote() {
+  if (!S.compare || !S.previous) return "";
+  const missing = [...S.previous.warnings, ...S.previous.unavailable.map((u) => `${u.name}: ${u.reason}`)];
+  return `<p class="small muted">Last cycle is ${day(S.previous.cycle.start)} to ${day(S.previous.cycle.end)}. It is compared over the same number of days, counted whole, so today's part of a day is set against a full one. Its total uses list prices.</p>${missing.length ? `<details class="small muted"><summary>What cannot be compared</summary><ul>${missing.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details>` : ""}`;
 }
 
 function login(error) {
@@ -63,10 +99,10 @@ function row(m) {
   if (S.plan === "paid") {
     if (m.perDay) {
       const lim = m.free.limit, r = m.today / lim, pk = m.peak.value / lim;
-      return `<tr>${name}<td class="num">${val(m.used, m.fmt)}</td><td class="num muted hide">${val(lim, m.fmt)} / day</td><td class="barcell">${bar(r)}<div class="small muted"><span>${pct(r)} today</span><span>${pk > 1 ? '<span class="warn">Over on some days</span>' : ""}</span></div></td><td class="num">${usd(m.cost)}</td><td class="num">${usd(m.projectedCost)}</td></tr>`;
+      return `<tr>${name}<td class="num">${val(m.used, m.fmt)}</td>${lastCell(m)}<td class="num muted hide">${val(lim, m.fmt)} / day</td><td class="barcell">${bar(r)}<div class="small muted"><span>${pct(r)} today</span><span>${pk > 1 ? '<span class="warn">Over on some days</span>' : ""}</span></div></td><td class="num">${usd(m.cost)}</td><td class="num">${usd(m.projectedCost)}</td></tr>`;
     }
     const r = m.included ? m.used / m.included : 0, p = m.included ? m.projected / m.included : 0;
-    return `<tr>${name}<td class="num">${val(m.used, m.fmt)}${unit}</td><td class="num muted hide">${m.included ? val(m.included, m.fmt) : "None"}</td><td class="barcell">${m.included ? `${bar(r, p)}<div class="small muted"><span>${pct(r)}</span><span>${state(r, p, true)}</span></div>` : '<span class="small muted">Charged from the first unit</span>'}</td><td class="num">${usd(m.cost)}</td><td class="num">${usd(m.projectedCost)}</td></tr>`;
+    return `<tr>${name}<td class="num">${val(m.used, m.fmt)}${unit}</td>${lastCell(m)}<td class="num muted hide">${m.included ? val(m.included, m.fmt) : "None"}</td><td class="barcell">${m.included ? `${bar(r, p)}<div class="small muted"><span>${pct(r)}</span><span>${state(r, p, true)}</span></div>` : '<span class="small muted">Charged from the first unit</span>'}</td><td class="num">${usd(m.cost)}</td><td class="num">${usd(m.projectedCost)}</td></tr>`;
   }
   const f = m.free, r = f.used / f.limit, pk = f.peak ? f.peak.value / f.limit : 0;
   const when = { day: "Today", month: "This cycle", total: "Stored now" }[f.per];
@@ -74,7 +110,7 @@ function row(m) {
 }
 
 function chart(m) {
-  const W = 1000, H = 220, L = 64, B = 24, top = 10, max = Math.max(...m.daily.map((d) => d.value), 0);
+  const W = 1000, H = 220, L = 64, B = 24, top = 10, last = lastCycle(m)?.daily || [], max = Math.max(...m.daily.map((d) => d.value), ...last, 0);
   if (!max) return `<p class="muted">No usage so far this cycle.</p>`;
   const mag = 10 ** Math.floor(Math.log10(max)), ceil = [1, 2, 2.5, 5, 10].map((x) => x * mag).find((x) => x >= max * 0.9999);
   const ih = H - B - top, slot = (W - L - 16) / m.daily.length, bw = Math.min(24, Math.max(2, slot - 2)), y = (v) => top + ih - (v / ceil) * ih;
@@ -82,8 +118,8 @@ function chart(m) {
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(m.product)} ${esc(m.name)} per day this cycle">
   ${[0, 0.5, 1].map((t) => `<line class="grid" x1="${L}" x2="${W}" y1="${y(ceil * t)}" y2="${y(ceil * t)}"/><text x="${L - 8}" y="${y(ceil * t) + 4}" text-anchor="end">${val(ceil * t, m.fmt).replace(/ (ms|GB-s)$/, "")}</text>`).join("")}
   ${m.daily.map((d, i) => { const x = L + i * slot + (slot - bw) / 2, h = (d.value / ceil) * ih, r = Math.min(4, h, bw / 2), b = top + ih;
-    return `<g><rect class="hit" x="${L + i * slot}" y="${top}" width="${slot}" height="${ih}" data-tip="${day(d.date)}: ${val(d.value, m.fmt)}"/>${h > 0 ? `<path class="b" pointer-events="none" d="M${x},${b}V${b - h + r}Q${x},${b - h} ${x + r},${b - h}H${x + bw - r}Q${x + bw},${b - h} ${x + bw},${b - h + r}V${b}Z"/>` : ""}${i % every === 0 ? `<text x="${x + bw / 2}" y="${H - 4}" text-anchor="middle">${day(d.date)}</text>` : ""}</g>`; }).join("")}</svg>
-  <details class="small"><summary class="muted">Show as a table</summary><table><tr><th>Day (UTC)</th><th class="num">${m.kind === "storage" ? "Stored" : "Used"}</th></tr>${m.daily.map((d) => `<tr><td>${day(d.date)}</td><td class="num">${val(d.value, m.fmt)}</td></tr>`).join("")}</table></details>`;
+    return `<g><rect class="hit" x="${L + i * slot}" y="${top}" width="${slot}" height="${ih}" data-tip="${day(d.date)}: ${val(d.value, m.fmt)}${i < last.length ? `, last cycle ${val(last[i], m.fmt)}` : ""}"/>${h > 0 ? `<path class="b" pointer-events="none" d="M${x},${b}V${b - h + r}Q${x},${b - h} ${x + r},${b - h}H${x + bw - r}Q${x + bw},${b - h} ${x + bw},${b - h + r}V${b}Z"/>` : ""}${i % every === 0 ? `<text x="${x + bw / 2}" y="${H - 4}" text-anchor="middle">${day(d.date)}</text>` : ""}</g>`; }).join("")}${last.length ? `<polyline class="prev" points="${last.map((v, i) => `${L + i * slot + slot / 2},${y(v)}`).join(" ")}"/>` : ""}</svg>${last.length ? '<p class="small muted">Bars: this cycle. Line: the same days of last cycle.</p>' : ""}
+  <details class="small"><summary class="muted">Show as a table</summary><table><tr><th>Day (UTC)</th><th class="num">${m.kind === "storage" ? "Stored" : "Used"}</th>${last.length ? '<th class="num">Last cycle</th>' : ""}</tr>${m.daily.map((d, i) => `<tr><td>${day(d.date)}</td><td class="num">${val(d.value, m.fmt)}</td>${last.length ? `<td class="num">${i < last.length ? val(last[i], m.fmt) : ""}</td>` : ""}</tr>`).join("")}</table></details>`;
 }
 
 // Cloudflare's analytics name R2 buckets, but identify D1 databases and KV namespaces only by ID.
@@ -153,9 +189,9 @@ function usageView(d) {
   const wouldBreak = pool.filter((x) => x.free?.peak && x.free.peak.value > x.free.limit);
   const cyc = `<div><div class="muted">Billing cycle</div><div><b>${day(d.cycle.start)}</b> to <b>${day(d.cycle.end)}</b></div><div class="cycle">${bar(d.cycle.elapsed)}</div><div class="small muted">${pct(d.cycle.elapsed)} through${d.cycle.source === "setting" ? " · start day comes from the BILLING_DAY setting" : ""}</div></div>`;
   return `<section class="card top">${paid
-    ? `<div><div class="muted">Estimated so far</div><div class="big">${usd(d.planFee + over)}</div><div class="small muted">${usd(d.planFee)} plan + ${usd(over)} extra usage</div></div><div><div class="muted">Projected for the cycle</div><div class="big">${usd(d.planFee + proj)}</div><div class="small muted">If usage carries on at this pace</div>${budgetView(d.planFee + over, d.planFee + proj, d.unavailable.length + d.warnings.length > 0)}</div>`
+    ? `<div><div class="muted">Estimated so far</div><div class="big">${usd(d.planFee + over)}</div><div class="small muted">${usd(d.planFee)} plan + ${usd(over)} extra usage</div></div><div><div class="muted">Projected for the cycle</div><div class="big">${usd(d.planFee + proj)}</div><div class="small muted">If usage carries on at this pace</div>${budgetView(d.planFee + over, d.planFee + proj, d.unavailable.length + d.warnings.length > 0)}${lastTotal(d)}</div>`
     : `<div><div class="muted">Limits close or over now</div><div class="big">${tight.length}</div><div class="small muted">${tight.length ? esc(tight.map((x) => `${x.product} ${x.name[0].toLowerCase()}${x.name.slice(1)}`).join(", ")) : "Everything is under 80%"}</div></div><div><div class="muted">Daily limits passed this cycle</div><div class="big">${wouldBreak.length}</div><div class="small muted">${wouldBreak.length ? esc(wouldBreak.map((x) => `${x.product} ${x.name[0].toLowerCase()}${x.name.slice(1)}`).join(", ")) : "No day went over a Free limit"}</div></div>`}${cyc}</section>
-  <section class="card"><h2>${paid ? "Usage against the Workers Paid allowance" : "Usage against the Free plan limits"}</h2><div class="scroll"><table><thead><tr><th>Meter</th><th class="num">Used</th><th class="num hide">${paid ? "Included" : "Limit"}</th><th>${paid ? "Share used (lighter: projected)" : "Share used"}</th>${paid ? '<th class="num">Extra so far</th><th class="num">Projected</th>' : '<th class="num">Busiest day</th>'}</tr></thead><tbody>${groups.map((g) => `<tr class="group"><td colspan="6">${esc(g)}</td></tr>${shown.filter((x) => x.product === g).map(row).join("")}`).join("") || '<tr><td colspan="6" class="muted">No usage so far this cycle.</td></tr>'}</tbody></table></div><p class="actions">${idle ? `<button id="all">${S.all ? "Hide" : "Show"} ${idle} unused meters</button>` : ""}${csvButton}</p></section>
+  <section class="card"><h2>${paid ? "Usage against the Workers Paid allowance" : "Usage against the Free plan limits"}</h2><div class="scroll"><table><thead><tr><th>Meter</th><th class="num">Used</th>${paid && S.compare ? '<th class="num">Last cycle</th>' : ""}<th class="num hide">${paid ? "Included" : "Limit"}</th><th>${paid ? "Share used (lighter: projected)" : "Share used"}</th>${paid ? '<th class="num">Extra so far</th><th class="num">Projected</th>' : '<th class="num">Busiest day</th>'}</tr></thead><tbody>${groups.map((g) => `<tr class="group"><td colspan="7">${esc(g)}</td></tr>${shown.filter((x) => x.product === g).map(row).join("")}`).join("") || '<tr><td colspan="7" class="muted">No usage so far this cycle.</td></tr>'}</tbody></table></div><p class="actions">${idle ? `<button id="all">${S.all ? "Hide" : "Show"} ${idle} unused meters</button>` : ""}<button id="compare" aria-pressed="${S.compare}" ${S.busy ? "disabled" : ""}>${S.compare ? "Hide last cycle" : "Compare with last cycle"}</button>${csvButton}</p>${lastNote()}</section>
   <section class="card"><h2>${esc(m.product)}: ${esc(m.name[0].toLowerCase() + m.name.slice(1))} per day</h2>${chart(m)}<p class="small muted" style="margin-top:10px">${paid ? `Extra usage costs ${rate(m.price)} per ${m.unit === 1 ? "unit" : val(m.unit, m.fmt)}${m.kind === "storage" && m.fmt === "bytes" ? "-month" : ""}. ` : ""}${esc(m.note || "")}</p></section>
   ${paid ? `<section class="card"><h2>Billed by Cloudflare</h2>${d.billing ? `<p>Metered charges this period: <b>${n(d.billing.total, 2)} ${esc(d.billing.currency)}</b></p>${d.billing.services.length ? `<div class="scroll"><table><tr><th>Service</th><th class="num">Quantity</th><th class="num">Cost</th></tr>${d.billing.services.map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${compact(s.quantity)} ${esc(s.unit)}</td><td class="num">${n(s.cost, 2)}</td></tr>`).join("")}</table></div>` : ""}` : `<p class="muted">${esc(d.billingError)}</p>`}</section>` : ""}
   ${d.scripts.length ? `<section class="card"><h2>Workers by requests</h2><div class="scroll"><table><thead><tr><th>Worker</th><th class="num">Requests</th><th class="num">Share</th><th class="num">CPU time</th><th class="num">CPU per request</th><th class="num">Errors</th></tr></thead><tbody>${(() => { const t = d.scripts.reduce((a, s) => a + s.requests, 0); return d.scripts.slice(0, 25).map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${n(s.requests)}</td><td class="num">${pct(t ? s.requests / t : 0)}</td><td class="num">${compact(s.cpuMs)} ms</td><td class="num">${n(s.requests ? s.cpuMs / s.requests : 0, 2)} ms</td><td class="num">${n(s.errors)}</td></tr>`).join(""); })()}</tbody></table></div>${d.scripts.length > 25 ? `<p class="small muted">Showing the busiest 25 of ${d.scripts.length}.</p>` : ""}</section>` : ""}
@@ -187,9 +223,18 @@ $app.addEventListener("click", async (e) => {
     S.view = b.dataset.view; S.notice = ""; render();
     if (S.view === "domains" && !S.domains) { try { S.domains = await api(`/api/domains${query()}`); } catch (x) { if (x.login) return login(); S.domains = null; S.view = "usage"; S.notice = `Could not load domains: ${x.message}`; } render(); }
   } else if (b.id === "all") { S.all = !S.all; render(); }
+  else if (b.id === "compare") {
+    S.compare = !S.compare; S.notice = "";
+    if (S.compare && !S.previous) {
+      S.busy = true; render();
+      try { await loadPrevious(); } catch { S.busy = false; return login(); }
+      S.busy = false;
+    }
+    render();
+  }
   else if (b.id === "csv") {
     if (S.view === "domains") download("usage-meter-domains.csv", domainRows(S.domains));
-    else download(`usage-meter-${S.plan}-${S.data.cycle.start}.csv`, usageRows(S.data, S.plan));
+    else download(`usage-meter-${S.plan}-${S.data.cycle.start}.csv`, usageRows(S.data, S.plan, S.compare ? S.previous : null));
   }
   else if (b.id === "refresh") load(true);
   else if (b.id === "out") { await api("/api/logout", { method: "POST" }).catch(() => {}); S.data = S.domains = null; login(); }
