@@ -66,3 +66,5 @@ p.muted a{color:inherit}
 @keyframes spin{to{transform:rotate(1turn)}}
 @keyframes shine{from{background-position:100% 0}to{background-position:0 0}}
 @media(prefers-reduced-motion:reduce){.spinner,.sk{animation:none}}
+.sorts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px}
+.sorts .seg{flex-wrap:wrap;max-width:100%}

@@ -219,16 +219,22 @@ function usageView(d) {
 
 const peakCpu = (days) => days.reduce((p, d) => (d.cpuMs > p.cpuMs ? d : p), days[0]);
 
+const WORKER_SORTS = { requests: ["Requests", (s) => s.requests], cpu: ["CPU time", (s) => s.cpuMs], peak: ["Highest CPU day", (s) => (s.daily ? peakCpu(s.daily).cpuMs : 0)], errors: ["Errors", (s) => s.errors] };
+
 function workersView(scripts) {
   if (!scripts.length) return "";
-  const total = scripts.reduce((a, s) => a + s.requests, 0), shown = scripts.slice(0, 25), daily = shown.some((s) => s.daily);
+  const total = scripts.reduce((a, s) => a + s.requests, 0), daily = scripts.some((s) => s.daily);
+  // Sorted before cutting to 25, so a Worker with few requests but heavy CPU use can still be found.
+  const by = WORKER_SORTS[S.sort] && (S.sort !== "peak" || daily) ? S.sort : "requests", value = WORKER_SORTS[by][1];
+  const shown = [...scripts].sort((a, b) => value(b) - value(a)).slice(0, 25);
+  const sorts = scripts.length > 1 ? `<div class="sorts"><span class="small muted">Sort by</span><div class="seg">${Object.entries(WORKER_SORTS).filter(([k]) => k !== "peak" || daily).map(([k, [l]]) => `<button data-sort="${k}" aria-pressed="${k === by}">${l}</button>`).join("")}</div></div>` : "";
   const picked = shown.find((s) => s.name === S.worker && s.daily);
-  const row = (s, i) => {
+  const row = (s) => {
     const peak = s.daily && peakCpu(s.daily);
-    return `<tr><td>${s.daily ? `<button class="link" data-worker="${i}" aria-pressed="${s === picked}">${esc(s.name)}</button>` : esc(s.name)}</td><td class="num">${n(s.requests)}</td><td class="num">${pct(total ? s.requests / total : 0)}</td><td class="num">${compact(s.cpuMs)} ms</td><td class="num">${n(s.requests ? s.cpuMs / s.requests : 0, 2)} ms</td>${daily ? `<td class="num">${peak?.cpuMs ? `${compact(peak.cpuMs)} ms on ${day(peak.date)}` : "–"}</td>` : ""}<td class="num">${n(s.errors)}</td></tr>`;
+    return `<tr><td>${s.daily ? `<button class="link" data-worker="${scripts.indexOf(s)}" aria-pressed="${s === picked}">${esc(s.name)}</button>` : esc(s.name)}</td><td class="num">${n(s.requests)}</td><td class="num">${pct(total ? s.requests / total : 0)}</td><td class="num">${compact(s.cpuMs)} ms</td><td class="num">${n(s.requests ? s.cpuMs / s.requests : 0, 2)} ms</td>${daily ? `<td class="num">${peak?.cpuMs ? `${compact(peak.cpuMs)} ms on ${day(peak.date)}` : "–"}</td>` : ""}<td class="num">${n(s.errors)}</td></tr>`;
   };
   const graph = (title, key, fmt) => `<h3>${title}</h3>${chart({ product: picked.name, name: title, fmt, daily: picked.daily.map((d) => ({ date: d.date, value: d[key] })) })}`;
-  return `<section class="card"><h2>Workers by requests</h2>${daily ? '<p class="small muted">Choose a Worker to see it day by day.</p>' : ""}<div class="scroll"><table><thead><tr><th>Worker</th><th class="num">Requests</th><th class="num">Share</th><th class="num">CPU time</th><th class="num">CPU per request</th>${daily ? '<th class="num">Highest CPU day</th>' : ""}<th class="num">Errors</th></tr></thead><tbody>${shown.map(row).join("")}</tbody></table></div>${scripts.length > 25 ? `<p class="small muted">Showing the busiest 25 of ${scripts.length}.</p>` : ""}${picked ? `<div id="worker-days"><h2>${esc(picked.name)} per day</h2>${graph("CPU time", "cpuMs", "ms")}${graph("Requests", "requests")}</div>` : ""}</section>`;
+  return `<section class="card"><h2>Workers</h2>${sorts}${daily ? '<p class="small muted">Choose a Worker to see it day by day.</p>' : ""}<div class="scroll"><table><thead><tr><th>Worker</th><th class="num">Requests</th><th class="num">Share</th><th class="num">CPU time</th><th class="num">CPU per request</th>${daily ? '<th class="num">Highest CPU day</th>' : ""}<th class="num">Errors</th></tr></thead><tbody>${shown.map(row).join("")}</tbody></table></div>${scripts.length > 25 ? `<p class="small muted">Showing 25 of ${scripts.length}, highest ${esc(WORKER_SORTS[by][0].replace("Highest CPU day", "CPU day"))} first.</p>` : ""}${picked ? `<div id="worker-days"><h2>${esc(picked.name)} per day</h2>${graph("CPU time", "cpuMs", "ms")}${graph("Requests", "requests")}</div>` : ""}</section>`;
 }
 
 function domainsView() {
@@ -260,6 +266,7 @@ $app.addEventListener("click", async (e) => {
     $app.querySelector(`[data-worker="${b.dataset.worker}"]`)?.focus({ preventScroll: true });
     document.getElementById("worker-days")?.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
+  else if (b.dataset.sort) { S.sort = b.dataset.sort; render(); $app.querySelector(`[data-sort="${S.sort}"]`)?.focus({ preventScroll: true }); }
   else if (b.dataset.plan) { S.plan = b.dataset.plan; store.set("plan", S.plan); render(); }
   else if (b.dataset.view) {
     S.view = b.dataset.view; S.notice = ""; render();
