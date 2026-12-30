@@ -246,10 +246,11 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
   const days = dayList(cycle.start, now);
   const vars = { account: account.id, from: new Date(cycle.start).toISOString(), to: new Date(now).toISOString(), fromDay: days[0], toDay: days.at(-1) };
 
-  const [{ series, failed, warnings, stock }, scripts, resources] = await Promise.all([
+  const [{ series, failed, warnings, stock }, scripts, resources, scriptDays] = await Promise.all([
     collect({ token, account, start: cycle.start, end: now }),
     soft(rows(token, vars, "workersInvocationsAdaptive", T, "sum{requests cpuTimeUs errors} dimensions{scriptName}", ",orderBy:[sum_requests_DESC]")),
     Promise.all(BREAKDOWNS.map((b) => soft(rows(token, vars, b.ds, b.f, b.q)))),
+    soft(rows(token, vars, "workersInvocationsAdaptive", T, "sum{requests cpuTimeUs} dimensions{date scriptName}")),
   ]);
 
   // Nothing readable at all means the token is wrong, which is an error and not a page of zeros.
@@ -261,6 +262,20 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
     else if (resources[i].value.length >= MAX_ROWS) warnings.push(`${b.label} returned the maximum number of rows, so it may read low.`);
     return breakdown(b, resources[i], stock, failed, days);
   }).filter((r) => r.total);
+  // Day by day per Worker. A cut-off answer would show missing days as quiet ones, so it is left out whole.
+  let byDay = null;
+  if (!scriptDays.ok) warnings.push(`Workers by day: ${scriptDays.error}`);
+  else if (scriptDays.value.length >= MAX_ROWS) warnings.push("Workers by day is left out: there are too many rows to read in one go.");
+  else {
+    byDay = new Map();
+    for (const r of scriptDays.value) {
+      const i = days.indexOf(r.dimensions.date);
+      if (i < 0) continue;
+      if (!byDay.has(r.dimensions.scriptName)) byDay.set(r.dimensions.scriptName, days.map((date) => ({ date, requests: 0, cpuMs: 0 })));
+      const d = byDay.get(r.dimensions.scriptName)[i];
+      d.requests += r.sum.requests; d.cpuMs += r.sum.cpuTimeUs / 1000;
+    }
+  }
   return {
     fetchedAt: new Date(now).toISOString(),
     account, accounts, planFee: PLAN_FEE,
@@ -268,7 +283,7 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
     meters,
     unavailable: METERS.filter((m) => failed[m.id]).map((m) => ({ name: `${m.product} ${m.name.toLowerCase()}`, reason: failed[m.id] })),
     warnings, notMeasured: NOT_MEASURED, version: pkg.version, resources: byResource,
-    scripts: scripts.ok ? scripts.value.map((r) => ({ name: !r.dimensions.scriptName || r.dimensions.scriptName === "__unknown__" ? "Not named by Cloudflare" : r.dimensions.scriptName, requests: r.sum.requests, cpuMs: r.sum.cpuTimeUs / 1000, errors: r.sum.errors })) : [],
+    scripts: scripts.ok ? scripts.value.map((r) => ({ name: !r.dimensions.scriptName || r.dimensions.scriptName === "__unknown__" ? "Not named by Cloudflare" : r.dimensions.scriptName, requests: r.sum.requests, cpuMs: r.sum.cpuTimeUs / 1000, errors: r.sum.errors, daily: byDay?.get(r.dimensions.scriptName) || null })) : [],
     billing: billing ? { total: billing.total, currency: billing.currency, services: billing.services } : null,
     billingError: billingRes.ok ? null : billingRes.status === 401 || billingRes.status === 403 ? "Add Billing: Read to the token to show what Cloudflare has billed." : billingRes.error,
   };

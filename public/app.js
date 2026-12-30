@@ -211,10 +211,24 @@ function usageView(d) {
   <section class="card"><h2>${paid ? "Usage against the Workers Paid allowance" : "Usage against the Free plan limits"}</h2><div class="scroll"><table><thead><tr><th>Meter</th><th class="num">Used</th>${paid && S.compare ? '<th class="num">Last cycle</th>' : ""}<th class="num hide">${paid ? "Included" : "Limit"}</th><th>${paid ? "Share used (lighter: projected)" : "Share used"}</th>${paid ? '<th class="num">Extra so far</th><th class="num">Projected</th>' : '<th class="num">Busiest day</th>'}</tr></thead><tbody>${groups.map((g) => `<tr class="group"><td colspan="7">${esc(g)}</td></tr>${shown.filter((x) => x.product === g).map(row).join("")}`).join("") || '<tr><td colspan="7" class="muted">No usage so far this cycle.</td></tr>'}</tbody></table></div><p class="actions">${idle ? `<button id="all">${S.all ? "Hide" : "Show"} ${idle} unused meters</button>` : ""}<button id="compare" aria-pressed="${S.compare}" ${S.busy ? "disabled" : ""}>${S.compare && !S.previous ? '<span class="spinner"></span>Reading last cycle…' : S.compare ? "Hide last cycle" : "Compare with last cycle"}</button>${csvButton}${d.alerts ? '<button id="alert-test">Send test alert</button>' : ""}</p>${lastNote()}</section>
   <section class="card"><h2>${esc(m.product)}: ${esc(m.name[0].toLowerCase() + m.name.slice(1))} per day</h2>${chart(m)}<p class="small muted" style="margin-top:10px">${paid ? `Extra usage costs ${rate(m.price)} per ${m.per || (m.unit === 1 ? "unit" : val(m.unit, m.fmt))}${m.kind === "storage" && m.fmt === "bytes" ? "-month" : ""}. ` : ""}${esc(m.note || "")}</p></section>
   ${paid ? `<section class="card"><h2>Billed by Cloudflare</h2>${d.billing ? `<p>Metered charges this period: <b>${n(d.billing.total, 2)} ${esc(d.billing.currency)}</b></p>${d.billing.services.length ? `<div class="scroll"><table><tr><th>Service</th><th class="num">Quantity</th><th class="num">Cost</th></tr>${d.billing.services.map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${compact(s.quantity)} ${esc(s.unit)}</td><td class="num">${n(s.cost, 2)}</td></tr>`).join("")}</table></div>` : ""}` : `<p class="muted">${esc(d.billingError)}</p>`}</section>` : ""}
-  ${d.scripts.length ? `<section class="card"><h2>Workers by requests</h2><div class="scroll"><table><thead><tr><th>Worker</th><th class="num">Requests</th><th class="num">Share</th><th class="num">CPU time</th><th class="num">CPU per request</th><th class="num">Errors</th></tr></thead><tbody>${(() => { const t = d.scripts.reduce((a, s) => a + s.requests, 0); return d.scripts.slice(0, 25).map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${n(s.requests)}</td><td class="num">${pct(t ? s.requests / t : 0)}</td><td class="num">${compact(s.cpuMs)} ms</td><td class="num">${n(s.requests ? s.cpuMs / s.requests : 0, 2)} ms</td><td class="num">${n(s.errors)}</td></tr>`).join(""); })()}</tbody></table></div>${d.scripts.length > 25 ? `<p class="small muted">Showing the busiest 25 of ${d.scripts.length}.</p>` : ""}</section>` : ""}
+  ${workersView(d.scripts)}
   ${resourcesView(d.resources)}
   <p class="small muted">Not measured here: ${esc(d.notMeasured.join(", "))}. Costs are estimates from Cloudflare analytics, before tax. Your invoice is the final figure.</p>
   ${d.version ? `<p class="small muted">Usage Meter version ${esc(d.version)} · <a href="https://github.com/sevenoways/cloudflare-usage-meter/releases" target="_blank" rel="noopener">See the latest release</a> · Using it? <a href="https://github.com/sevenoways/cloudflare-usage-meter" target="_blank" rel="noopener">Star it on GitHub</a></p>` : ""}`;
+}
+
+const peakCpu = (days) => days.reduce((p, d) => (d.cpuMs > p.cpuMs ? d : p), days[0]);
+
+function workersView(scripts) {
+  if (!scripts.length) return "";
+  const total = scripts.reduce((a, s) => a + s.requests, 0), shown = scripts.slice(0, 25), daily = shown.some((s) => s.daily);
+  const picked = shown.find((s) => s.name === S.worker && s.daily);
+  const row = (s, i) => {
+    const peak = s.daily && peakCpu(s.daily);
+    return `<tr><td>${s.daily ? `<button class="link" data-worker="${i}" aria-pressed="${s === picked}">${esc(s.name)}</button>` : esc(s.name)}</td><td class="num">${n(s.requests)}</td><td class="num">${pct(total ? s.requests / total : 0)}</td><td class="num">${compact(s.cpuMs)} ms</td><td class="num">${n(s.requests ? s.cpuMs / s.requests : 0, 2)} ms</td>${daily ? `<td class="num">${peak?.cpuMs ? `${compact(peak.cpuMs)} ms on ${day(peak.date)}` : "–"}</td>` : ""}<td class="num">${n(s.errors)}</td></tr>`;
+  };
+  const graph = (title, key, fmt) => `<h3>${title}</h3>${chart({ product: picked.name, name: title, fmt, daily: picked.daily.map((d) => ({ date: d.date, value: d[key] })) })}`;
+  return `<section class="card"><h2>Workers by requests</h2>${daily ? '<p class="small muted">Choose a Worker to see it day by day.</p>' : ""}<div class="scroll"><table><thead><tr><th>Worker</th><th class="num">Requests</th><th class="num">Share</th><th class="num">CPU time</th><th class="num">CPU per request</th>${daily ? '<th class="num">Highest CPU day</th>' : ""}<th class="num">Errors</th></tr></thead><tbody>${shown.map(row).join("")}</tbody></table></div>${scripts.length > 25 ? `<p class="small muted">Showing the busiest 25 of ${scripts.length}.</p>` : ""}${picked ? `<div id="worker-days"><h2>${esc(picked.name)} per day</h2>${graph("CPU time", "cpuMs", "ms")}${graph("Requests", "requests")}</div>` : ""}</section>`;
 }
 
 function domainsView() {
@@ -240,6 +254,12 @@ addEventListener("resize", () => { if (S.data && $app.querySelector("header") &&
 $app.addEventListener("click", async (e) => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.meter) { S.meter = b.dataset.meter; render(); $app.querySelector(`[data-meter="${S.meter}"]`)?.focus({ preventScroll: true }); $app.querySelector("svg")?.closest("section").scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); }
+  else if (b.dataset.worker) {
+    const name = S.data.scripts[b.dataset.worker].name;
+    S.worker = S.worker === name ? null : name; render();
+    $app.querySelector(`[data-worker="${b.dataset.worker}"]`)?.focus({ preventScroll: true });
+    document.getElementById("worker-days")?.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }
   else if (b.dataset.plan) { S.plan = b.dataset.plan; store.set("plan", S.plan); render(); }
   else if (b.dataset.view) {
     S.view = b.dataset.view; S.notice = ""; render();

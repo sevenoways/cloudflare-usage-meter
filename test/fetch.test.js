@@ -59,3 +59,19 @@ test("the page and the demo show the version in package.json", async () => {
   assert.equal((await run()).version, version);
   assert.equal((await read("../public/demo.json")).usage.version, version, "run: node scripts/make-demo.mjs");
 });
+
+test("each Worker has its own figures for every day of the cycle", async () => {
+  globalThis.fetch = mockFetch();
+  const d = await fetchUsage({ token: "x", accounts: [account], account, billingDay: 1, now });
+  const w = d.scripts.find((s) => s.name === "image-resize");
+  assert.equal(w.daily.length, d.meters.find((m) => m.id === "workers_requests").daily.length);
+  assert.ok(w.daily.every((x) => x.requests > 0 && x.cpuMs > 0));
+});
+test("if the days per Worker cannot be read they are left out, not shown as zero", async () => {
+  const mock = mockFetch();
+  globalThis.fetch = (url, init) => (String(init?.body).includes("date scriptName") ? Promise.resolve(Response.json({ data: null, errors: [{ message: "nope" }] })) : mock(url, init));
+  const d = await fetchUsage({ token: "x", accounts: [account], account, billingDay: 1, now });
+  assert.ok(d.scripts.length);
+  assert.ok(d.scripts.every((s) => s.daily === null));
+  assert.ok(d.warnings.some((w) => w.startsWith("Workers by day:")));
+});
