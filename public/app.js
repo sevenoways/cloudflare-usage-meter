@@ -5,7 +5,7 @@ const $app = document.getElementById("app"), $tip = document.getElementById("tip
 const LOADING = $app.innerHTML;
 const demo = new URLSearchParams(location.search).has("demo");
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
-const S = { data: null, domains: null, plan: null, view: "usage", meter: "workers_requests", account: store.get("account"), compare: false, previous: null, all: false, busy: false, notice: "", latest: "" };
+const S = { data: null, domains: null, plan: null, view: "overview", meter: "workers_requests", account: store.get("account"), compare: false, previous: null, all: false, busy: false, notice: "", latest: "" };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const n = (v, d = 0) => new Intl.NumberFormat("en", { maximumFractionDigits: d }).format(v);
@@ -194,28 +194,77 @@ function download(name, rows) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-function usageView(d) {
-  const paid = S.plan === "paid";
-  const pool = d.meters.filter((m) => (paid ? m.onPaid : m.free));
-  const shown = pool.filter((m) => S.all || active(m)), idle = pool.length - pool.filter(active).length;
+function summaryCard(d) {
+  const paid = S.plan === "paid", pool = d.meters.filter((m) => (paid ? m.onPaid : m.free));
   const over = d.meters.reduce((a, m) => a + m.cost, 0), proj = d.meters.reduce((a, m) => a + m.projectedCost, 0);
-  const groups = [...new Set(shown.map((m) => m.product))];
-  const m = pool.find((x) => x.id === S.meter) || shown[0] || pool[0];
-  S.meter = m.id;
   const tight = pool.filter((x) => x.free && x.free.used / x.free.limit > 0.8);
   const wouldBreak = pool.filter((x) => x.free?.peak && x.free.peak.value > x.free.limit);
   const cyc = `<div><div class="muted">Billing cycle</div><div><b>${day(d.cycle.start)}</b> to <b>${day(d.cycle.end)}</b></div><div class="cycle">${bar(d.cycle.elapsed)}</div><div class="small muted">${pct(d.cycle.elapsed)} through${d.cycle.source === "setting" ? " · start day comes from the BILLING_DAY setting" : ""}</div></div>`;
   return `<section class="card top">${paid
     ? `<div><div class="muted">Estimated so far</div><div class="big">${usd(d.planFee + over)}</div><div class="small muted">${usd(d.planFee)} plan + ${usd(over)} extra usage</div></div><div><div class="muted">Projected for the cycle</div><div class="big">${usd(d.planFee + proj)}</div><div class="small muted">If usage carries on at this pace</div>${budgetView(d.planFee + over, d.planFee + proj, d.unavailable.length + d.warnings.length > 0)}${lastTotal(d)}</div>`
-    : `<div><div class="muted">Limits close or over now</div><div class="big">${tight.length}</div><div class="small muted">${tight.length ? esc(tight.map((x) => `${x.product} ${x.name[0].toLowerCase()}${x.name.slice(1)}`).join(", ")) : "Everything is under 80%"}</div></div><div><div class="muted">Daily limits passed this cycle</div><div class="big">${wouldBreak.length}</div><div class="small muted">${wouldBreak.length ? esc(wouldBreak.map((x) => `${x.product} ${x.name[0].toLowerCase()}${x.name.slice(1)}`).join(", ")) : "No day went over a Free limit"}</div></div>`}${cyc}</section>
-  <section class="card"><h2>${paid ? "Usage against the Workers Paid allowance" : "Usage against the Free plan limits"}</h2><div class="scroll"><table><thead><tr><th>Meter</th><th class="num">Used</th>${paid && S.compare ? '<th class="num">Last cycle</th>' : ""}<th class="num hide">${paid ? "Included" : "Limit"}</th><th>${paid ? "Share used (lighter: projected)" : "Share used"}</th>${paid ? '<th class="num">Extra so far</th><th class="num">Projected</th>' : '<th class="num">Busiest day</th>'}</tr></thead><tbody>${groups.map((g) => `<tr class="group"><td colspan="7">${esc(g)}</td></tr>${shown.filter((x) => x.product === g).map(row).join("")}`).join("") || '<tr><td colspan="7" class="muted">No usage so far this cycle.</td></tr>'}</tbody></table></div><p class="actions">${idle ? `<button id="all">${S.all ? "Hide" : "Show"} ${idle} unused meters</button>` : ""}<button id="compare" aria-pressed="${S.compare}" ${S.busy ? "disabled" : ""}>${S.compare && !S.previous ? '<span class="spinner"></span>Reading last cycle…' : S.compare ? "Hide last cycle" : "Compare with last cycle"}</button>${csvButton}${d.alerts ? '<button id="alert-test">Send test alert</button>' : ""}</p>${lastNote()}</section>
-  <section class="card"><h2>${esc(m.product)}: ${esc(m.name[0].toLowerCase() + m.name.slice(1))} per day</h2>${chart(m)}<p class="small muted" style="margin-top:10px">${paid ? `Extra usage costs ${rate(m.price)} per ${m.per || (m.unit === 1 ? "unit" : val(m.unit, m.fmt))}${m.kind === "storage" && m.fmt === "bytes" ? "-month" : ""}. ` : ""}${esc(m.note || "")}</p></section>
-  ${paid ? `<section class="card"><h2>Billed by Cloudflare</h2>${d.billing ? `<p>Metered charges this period: <b>${n(d.billing.total, 2)} ${esc(d.billing.currency)}</b></p>${d.billing.services.length ? `<div class="scroll"><table><tr><th>Service</th><th class="num">Quantity</th><th class="num">Cost</th></tr>${d.billing.services.map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${compact(s.quantity)} ${esc(s.unit)}</td><td class="num">${n(s.cost, 2)}</td></tr>`).join("")}</table></div>` : ""}` : `<p class="muted">${esc(d.billingError)}</p>`}</section>` : ""}
-  ${workersView(d.scripts)}
-  ${resourcesView(d.resources)}
-  <p class="small muted">Not measured here: ${esc(d.notMeasured.join(", "))}. Costs are estimates from Cloudflare analytics, before tax. Your invoice is the final figure.</p>
-  ${d.version ? `<p class="small muted">Usage Meter version ${esc(d.version)} · <a href="https://github.com/sevenoways/cloudflare-usage-meter/releases" target="_blank" rel="noopener">See the latest release</a> · Using it? <a href="https://github.com/sevenoways/cloudflare-usage-meter" target="_blank" rel="noopener">Star it on GitHub</a></p>` : ""}`;
+    : `<div><div class="muted">Limits close or over now</div><div class="big">${tight.length}</div><div class="small muted">${tight.length ? esc(tight.map((x) => `${x.product} ${x.name[0].toLowerCase()}${x.name.slice(1)}`).join(", ")) : "Everything is under 80%"}</div></div><div><div class="muted">Daily limits passed this cycle</div><div class="big">${wouldBreak.length}</div><div class="small muted">${wouldBreak.length ? esc(wouldBreak.map((x) => `${x.product} ${x.name[0].toLowerCase()}${x.name.slice(1)}`).join(", ")) : "No day went over a Free limit"}</div></div>`}${cyc}</section>`;
 }
+
+const METRIC_TEXT = { cpuMs: ["CPU time", (v) => `${compact(v)} ms`, "of CPU time"], requests: ["requests", compact, "requests"], rowsRead: ["rows read", compact, "rows read"], rowsWritten: ["rows written", compact, "rows written"] };
+// "Containers CPU time" keeps its capitals; "R2 storage" does not need one.
+const title = (m) => `${m.product} ${/^[A-Z][a-z]/.test(m.name) ? m.name[0].toLowerCase() + m.name.slice(1) : m.name}`;
+
+const spikeCard = (x, d) => {
+  const [, fmt, words] = METRIC_TEXT[x.metric];
+  return `<section class="card spike"><div><b class="warn">Spike: ${esc(x.name)}, ${day(x.date)}</b><div>${fmt(x.value)} ${words}${x.usual ? `, about ${n(x.value / x.usual)} times its usual day` : ""}.</div></div>${x.kind !== "Worker" ? '<button data-view="storage">See storage</button>' : x.date >= d.cycle.start && d.scripts.some((s) => s.name === x.name && s.daily) ? `<button data-see="${esc(x.name)}">See the Worker</button>` : ""}</section>`;
+};
+
+function spikesView(d) {
+  const activity = d.activity;
+  if (!activity) return "";
+  const { spikes, missed, enoughHistory } = activity;
+  const gap = missed.length ? `<p class="small muted">${esc(missed.map((m) => m.label).join(" and "))} could not be checked for spikes: ${esc(missed[0].reason)}</p>` : "";
+  if (spikes.length) return `${spikes.slice(0, 3).map((x) => spikeCard(x, d)).join("")}${spikes.length > 3 ? `<p class="small muted">${spikes.length - 3} more unusual ${spikes.length === 4 ? "day is" : "days are"} not shown.</p>` : ""}${gap}`;
+  if (missed.length === 2) return gap;
+  return `<p class="small muted">${enoughHistory ? "No unusual days for Workers or D1 databases in the last 7." : "Not enough history yet to tell what an unusual day is."}</p>${gap}`;
+}
+
+const line = (label, detail, ratio) => `<div class="line"><div><span>${esc(label)}</span><span class="small muted">${detail}</span></div>${bar(ratio)}</div>`;
+
+function nearView(d, paid) {
+  const pool = d.meters.filter((m) => (paid ? m.onPaid : m.free));
+  const ratio = (m) => (paid ? (m.perDay ? m.today / m.free.limit : m.included ? m.used / m.included : 0) : m.free.used / m.free.limit);
+  const list = pool.filter((m) => ratio(m) > (paid ? 1 : 0.8)).sort((a, b) => ratio(b) - ratio(a));
+  return `<section class="card"><h2>${paid ? "Over the allowance" : "Close to a limit, or over"}</h2>${list.length ? list.slice(0, 5).map((m) => line(title(m), `${pct(ratio(m))}${paid ? ` · ${usd(m.cost)}` : ""}`, ratio(m))).join("") : `<p class="muted">${paid ? "Nothing is over its included allowance." : "Everything is under 80%."}</p>`}<p class="actions"><button data-view="meters">All meters</button></p></section>`;
+}
+
+function costView(d) {
+  const by = {};
+  for (const m of d.meters) if (m.cost > 0) by[m.product] = (by[m.product] || 0) + m.cost;
+  const list = Object.entries(by).sort((a, b) => b[1] - a[1]), total = list.reduce((a, x) => a + x[1], 0);
+  return `<section class="card"><h2>${total ? `Where the extra ${usd(total)} goes` : "Extra usage"}</h2>${total ? list.map(([product, cost]) => line(product, usd(cost), cost / list[0][1])).join("") : '<p class="muted">Nothing extra so far this cycle.</p>'}</section>`;
+}
+
+function changesView(activity) {
+  if (!activity || activity.missed.length === 2) return "";
+  return `<section class="card"><h2>Last 7 days against the 7 before</h2>${activity.changes.length ? activity.changes.map((c) => {
+    const [name, fmt] = METRIC_TEXT[c.metric], change = c.before ? (c.after - c.before) / c.before : null;
+    return `<div class="change"><div><b>${esc(c.name)}</b> ${name}<div class="small muted">${fmt(c.before)} to ${fmt(c.after)}</div></div><b>${change === null ? "new" : `${change > 0 ? "up" : "down"} ${pct(Math.abs(change))}`}</b></div>`;
+  }).join("") : '<p class="muted">No large changes in Workers or D1 databases.</p>'}<p class="small muted">Whole days, up to yesterday (UTC).</p></section>`;
+}
+
+function overviewView(d) {
+  const paid = S.plan === "paid", requests = d.meters.find((m) => m.id === "workers_requests");
+  return `${summaryCard(d)}${spikesView(d)}<div class="pair">${nearView(d, paid)}${paid ? costView(d) : changesView(d.activity)}</div>${paid ? changesView(d.activity) : ""}${requests ? `<section class="card"><h2>Workers requests per day</h2>${chart(requests)}</section>` : ""}`;
+}
+
+function metersView(d) {
+  const paid = S.plan === "paid";
+  const pool = d.meters.filter((m) => (paid ? m.onPaid : m.free));
+  const shown = pool.filter((m) => S.all || active(m)), idle = pool.length - pool.filter(active).length;
+  const groups = [...new Set(shown.map((m) => m.product))];
+  const m = pool.find((x) => x.id === S.meter) || shown[0] || pool[0];
+  S.meter = m.id;
+  return `<section class="card"><h2>${paid ? "Usage against the Workers Paid allowance" : "Usage against the Free plan limits"}</h2><div class="scroll"><table><thead><tr><th>Meter</th><th class="num">Used</th>${paid && S.compare ? '<th class="num">Last cycle</th>' : ""}<th class="num hide">${paid ? "Included" : "Limit"}</th><th>${paid ? "Share used (lighter: projected)" : "Share used"}</th>${paid ? '<th class="num">Extra so far</th><th class="num">Projected</th>' : '<th class="num">Busiest day</th>'}</tr></thead><tbody>${groups.map((g) => `<tr class="group"><td colspan="7">${esc(g)}</td></tr>${shown.filter((x) => x.product === g).map(row).join("")}`).join("") || '<tr><td colspan="7" class="muted">No usage so far this cycle.</td></tr>'}</tbody></table></div><p class="actions">${idle ? `<button id="all">${S.all ? "Hide" : "Show"} ${idle} unused meters</button>` : ""}<button id="compare" aria-pressed="${S.compare}" ${S.busy ? "disabled" : ""}>${S.compare && !S.previous ? '<span class="spinner"></span>Reading last cycle…' : S.compare ? "Hide last cycle" : "Compare with last cycle"}</button>${csvButton}${d.alerts ? '<button id="alert-test">Send test alert</button>' : ""}</p>${lastNote()}</section>
+  <section class="card"><h2>${esc(m.product)}: ${esc(m.name[0].toLowerCase() + m.name.slice(1))} per day</h2>${chart(m)}<p class="small muted" style="margin-top:10px">${paid ? `Extra usage costs ${rate(m.price)} per ${m.per || (m.unit === 1 ? "unit" : val(m.unit, m.fmt))}${m.kind === "storage" && m.fmt === "bytes" ? "-month" : ""}. ` : ""}${esc(m.note || "")}</p></section>
+  ${paid ? `<section class="card"><h2>Billed by Cloudflare</h2>${d.billing ? `<p>Metered charges this period: <b>${n(d.billing.total, 2)} ${esc(d.billing.currency)}</b></p>${d.billing.services.length ? `<div class="scroll"><table><tr><th>Service</th><th class="num">Quantity</th><th class="num">Cost</th></tr>${d.billing.services.map((s) => `<tr><td>${esc(s.name)}</td><td class="num">${compact(s.quantity)} ${esc(s.unit)}</td><td class="num">${n(s.cost, 2)}</td></tr>`).join("")}</table></div>` : ""}` : `<p class="muted">${esc(d.billingError)}</p>`}</section>` : ""}`;
+}
+
 
 const peakCpu = (days) => days.reduce((p, d) => (d.cpuMs > p.cpuMs ? d : p), days[0]);
 
@@ -228,6 +277,9 @@ function workersView(scripts) {
   const by = WORKER_SORTS[S.sort] && (S.sort !== "peak" || daily) ? S.sort : "requests", value = WORKER_SORTS[by][1];
   const shown = [...scripts].sort((a, b) => value(b) - value(a)).slice(0, 25);
   const sorts = scripts.length > 1 ? `<div class="sorts"><span class="small muted">Sort by</span><div class="seg">${Object.entries(WORKER_SORTS).filter(([k]) => k !== "peak" || daily).map(([k, [l]]) => `<button data-sort="${k}" aria-pressed="${k === by}">${l}</button>`).join("")}</div></div>` : "";
+  // A Worker opened from a spike is shown even when it is not among the 25.
+  const chosen = scripts.find((s) => s.name === S.worker && s.daily);
+  if (chosen && !shown.includes(chosen)) shown.push(chosen);
   const picked = shown.find((s) => s.name === S.worker && s.daily);
   const row = (s) => {
     const peak = s.daily && peakCpu(s.daily);
@@ -243,13 +295,27 @@ function domainsView() {
   return `<section class="card"><h2>Domains, last 30 days</h2><p class="muted small">${n(d.shown)} of ${n(d.total)} domains${d.failed ? `. Traffic could not be read for ${n(d.failed)}` : ""}.</p><div class="scroll"><table><thead><tr><th>Domain</th><th>Plan</th><th class="num">Requests</th><th class="num">Cached</th><th class="num">Bandwidth</th><th class="num">Threats</th></tr></thead><tbody>${d.domains.map((z) => `<tr><td>${esc(z.name)}</td><td class="muted">${esc(z.plan)}</td>${z.requests === null ? '<td class="num muted" colspan="4">No data</td>' : `<td class="num">${n(z.requests)}</td><td class="num">${pct(z.requests ? z.cached / z.requests : 0)}</td><td class="num">${bytes(z.bytes)}</td><td class="num">${n(z.threats)}</td>`}</tr>`).join("")}</tbody></table></div><p class="actions">${csvButton}</p></section>`;
 }
 
+const TABS = [["overview", "Overview"], ["meters", "Meters"], ["workers", "Workers"], ["storage", "Storage"], ["domains", "Domains"]];
+
+function viewOf(d) {
+  if (S.view === "domains") return domainsView();
+  const body = S.view === "meters" ? metersView(d)
+    : S.view === "workers" ? workersView(d.scripts) || '<p class="muted">No Worker requests so far this cycle.</p>'
+    : S.view === "storage" ? resourcesView(d.resources) || '<p class="muted">No D1, R2 or KV usage so far this cycle.</p>'
+    : overviewView(d);
+  return `${body}
+  <p class="small muted">Not measured here: ${esc(d.notMeasured.join(", "))}. Costs are estimates from Cloudflare analytics, before tax. Your invoice is the final figure.</p>
+  ${d.version ? `<p class="small muted">Usage Meter version ${esc(d.version)} · <a href="${REPO}/releases" target="_blank" rel="noopener">See the latest release</a> · Using it? <a href="${REPO}" target="_blank" rel="noopener">Star it on GitHub</a></p>` : ""}`;
+}
+
 function render() {
   const d = S.data, seg = (k, opts) => `<div class="seg">${opts.map(([v, l]) => `<button data-${k}="${v}" aria-pressed="${S[k] === v}">${l}</button>`).join("")}</div>`;
   const problems = [...d.warnings, ...d.unavailable.map((u) => `${u.name}: ${u.reason}`)];
   $app.innerHTML = `<header><div><h1>Usage Meter</h1><div class="small muted">${demo ? "Demo data" : esc(d.account.name)} · updated ${new Date(d.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div></div>
-  <div class="tools">${d.accounts.length > 1 ? `<select id="acct" aria-label="Account">${d.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === d.account.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>` : ""}${seg("view", [["usage", "Usage"], ["domains", "Domains"]])}${S.view === "usage" ? seg("plan", [["paid", "Workers Paid"], ["free", "Free limits"]]) : ""}<button id="refresh" ${S.busy ? "disabled" : ""}>${S.busy ? '<span class="spinner"></span>Refreshing…' : "Refresh"}</button>${demo ? "" : d.access ? '<a href="/cdn-cgi/access/logout">Sign out</a>' : '<button id="out">Sign out</button>'}</div></header>
+  <div class="tools">${d.accounts.length > 1 ? `<select id="acct" aria-label="Account">${d.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === d.account.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>` : ""}${S.view !== "domains" ? seg("plan", [["paid", "Workers Paid"], ["free", "Free limits"]]) : ""}<button id="refresh" ${S.busy ? "disabled" : ""}>${S.busy ? '<span class="spinner"></span>Refreshing…' : "Refresh"}</button>${demo ? "" : d.access ? '<a href="/cdn-cgi/access/logout">Sign out</a>' : '<button id="out">Sign out</button>'}</div></header>
+  <nav class="tabs" aria-label="Sections">${TABS.map(([v, l]) => `<button data-view="${v}" aria-current="${S.view === v ? "page" : "false"}">${l}</button>`).join("")}</nav>
   ${updateNotice(d.version)}${S.notice ? `<p class="notice" role="alert">${esc(S.notice)}</p>` : ""}${problems.length ? `<details class="notice small"><summary>${problems.length} ${problems.length === 1 ? "figure is" : "figures are"} missing or incomplete</summary><ul>${problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul></details>` : ""}
-  ${S.view === "usage" ? usageView(d) : domainsView()}`;
+  ${viewOf(d)}`;
   drawnWidth = chartWidth();
   labelCells();
 }
@@ -267,10 +333,16 @@ $app.addEventListener("click", async (e) => {
     document.getElementById("worker-days")?.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
   else if (b.dataset.sort) { S.sort = b.dataset.sort; render(); $app.querySelector(`[data-sort="${S.sort}"]`)?.focus({ preventScroll: true }); }
+  else if (b.dataset.see) {
+    S.view = "workers"; S.worker = b.dataset.see;
+    // Put the Worker among the 25 shown, whatever the table was sorted by.
+    S.sort = "peak"; render();
+    (document.getElementById("worker-days") || $app.querySelector("nav")).scrollIntoView({ block: "nearest" });
+  }
   else if (b.dataset.plan) { S.plan = b.dataset.plan; store.set("plan", S.plan); render(); }
   else if (b.dataset.view) {
     S.view = b.dataset.view; S.notice = ""; render();
-    if (S.view === "domains" && !S.domains) { try { S.domains = await api(`/api/domains${query()}`); } catch (x) { if (x.login) return login(); S.domains = null; S.view = "usage"; S.notice = `Could not load domains: ${x.message}`; } render(); }
+    if (S.view === "domains" && !S.domains) { try { S.domains = await api(`/api/domains${query()}`); } catch (x) { if (x.login) return login(); S.domains = null; S.view = "overview"; S.notice = `Could not load domains: ${x.message}`; } render(); }
   } else if (b.id === "all") { S.all = !S.all; render(); }
   else if (b.id === "compare") {
     S.compare = !S.compare; S.notice = "";

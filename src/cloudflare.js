@@ -1,5 +1,6 @@
 import pkg from "../package.json" with { type: "json" };
 import { METERS, NOT_MEASURED, PLAN_FEE, computeMeter, cycleFor, dayList, isoDay } from "./meters.js";
+import { USUAL_DAYS, findSpikes, weekChanges } from "./spikes.js";
 
 const API = "https://api.cloudflare.com/client/v4";
 const CLASS_A = new Set(["ListBuckets", "PutBucket", "ListObjects", "PutObject", "CopyObject", "CompleteMultipartUpload", "CreateMultipartUpload", "LifecycleStorageTierTransition", "ListMultipartUploads", "UploadPart", "UploadPartCopy", "ListParts", "PutBucketEncryption", "PutBucketCors", "PutBucketLifecycleConfiguration"]);
@@ -98,6 +99,39 @@ const RESOURCE_ROWS = 10;
 function storedNow(byDay, days) {
   const last = days.reduce((l, d, i) => (d in byDay ? i : l), -1);
   return last >= 0 && days.length - 1 - last <= 2 ? byDay[days[last]] : 0;
+}
+
+const workerName = (name) => (!name || name === "__unknown__" ? "Not named by Cloudflare" : name);
+const DAY_MS = 86_400_000;
+const WORKERS_BY_DAY = ["workersInvocationsAdaptive", T, "sum{requests cpuTimeUs} dimensions{date scriptName}"];
+const D1_BY_DAY = ["d1AnalyticsAdaptiveGroups", D, "sum{rowsRead rowsWritten} dimensions{date databaseId}"];
+const METRIC_FIELDS = { Worker: { cpuMs: (s) => s.cpuTimeUs / 1000, requests: (s) => s.requests }, "D1 database": { rowsRead: (s) => s.rowsRead, rowsWritten: (s) => s.rowsWritten } };
+
+// One list of daily values per Worker or database and measure. Days with no row count as none used.
+function dailyItems(kind, idField, result, days) {
+  const found = new Map();
+  for (const r of result) {
+    const i = days.indexOf(r.dimensions.date);
+    if (i < 0) continue;
+    const name = kind === "Worker" ? workerName(r.dimensions[idField]) : r.dimensions[idField] || "Not named by Cloudflare";
+    for (const [metric, read] of Object.entries(METRIC_FIELDS[kind])) {
+      const key = `${metric} ${name}`;
+      if (!found.has(key)) found.set(key, { kind, name, metric, values: days.map(() => 0) });
+      found.get(key).values[i] += Number(read(r.sum)) || 0;
+    }
+  }
+  return [...found.values()];
+}
+
+// Spikes and weekly changes over whole days, ending yesterday. A source that fails, or comes back cut off,
+// is named in `missed`: reading it as quiet would be saying all is well without having looked.
+function activity(sources, days, lookback) {
+  const items = [], missed = [];
+  for (const { label, kind, idField, result } of sources) {
+    if (!result.ok || result.value.length >= MAX_ROWS) missed.push({ label, reason: result.ok ? "there are too many rows to read in one go" : result.error });
+    else items.push(...dailyItems(kind, idField, result.value, days));
+  }
+  return { spikes: findSpikes(items, days, lookback), changes: weekChanges(items), missed, enoughHistory: items.some((x) => x.values.slice(-lookback - USUAL_DAYS, -lookback).filter(Boolean).length >= 7) };
 }
 
 /** A null value means "could not be read", which the page shows as a dash and never as zero. */
@@ -246,11 +280,18 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
   const days = dayList(cycle.start, now);
   const vars = { account: account.id, from: new Date(cycle.start).toISOString(), to: new Date(now).toISOString(), fromDay: days[0], toDay: days.at(-1) };
 
-  const [{ series, failed, warnings, stock }, scripts, resources, scriptDays] = await Promise.all([
+  // The weekly view reaches back past the start of the cycle, so that a new cycle does not blank it.
+  const yesterday = Math.floor(now / DAY_MS) * DAY_MS - 1;
+  const recent = dayList(yesterday - (USUAL_DAYS + 7) * DAY_MS + 1, yesterday);
+  const since = Math.min(cycle.start, Date.parse(recent[0]));
+  const long = { ...vars, from: new Date(since).toISOString(), fromDay: isoDay(since) };
+
+  const [{ series, failed, warnings, stock }, scripts, resources, scriptDays, databaseDays] = await Promise.all([
     collect({ token, account, start: cycle.start, end: now }),
     soft(rows(token, vars, "workersInvocationsAdaptive", T, "sum{requests cpuTimeUs errors} dimensions{scriptName}", ",orderBy:[sum_requests_DESC]")),
     Promise.all(BREAKDOWNS.map((b) => soft(rows(token, vars, b.ds, b.f, b.q)))),
-    soft(rows(token, vars, "workersInvocationsAdaptive", T, "sum{requests cpuTimeUs} dimensions{date scriptName}")),
+    soft(rows(token, long, ...WORKERS_BY_DAY)),
+    soft(rows(token, long, ...D1_BY_DAY)),
   ]);
 
   // Nothing readable at all means the token is wrong, which is an error and not a page of zeros.
@@ -276,14 +317,19 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
       d.requests += r.sum.requests; d.cpuMs += r.sum.cpuTimeUs / 1000;
     }
   }
+  const changed = activity([
+    { label: "Workers", kind: "Worker", idField: "scriptName", result: scriptDays },
+    { label: "D1 databases", kind: "D1 database", idField: "databaseId", result: databaseDays },
+  ], recent, 7);
   return {
     fetchedAt: new Date(now).toISOString(),
+    activity: changed,
     account, accounts, planFee: PLAN_FEE,
     cycle: { start: isoDay(cycle.start), end: isoDay(cycle.end), source: fresh ? "billing" : "setting", elapsed: Math.min(1, (now - cycle.start) / (cycle.end - cycle.start)) },
     meters,
     unavailable: METERS.filter((m) => failed[m.id]).map((m) => ({ name: `${m.product} ${m.name.toLowerCase()}`, reason: failed[m.id] })),
     warnings, notMeasured: NOT_MEASURED, version: pkg.version, resources: byResource,
-    scripts: scripts.ok ? scripts.value.map((r) => ({ name: !r.dimensions.scriptName || r.dimensions.scriptName === "__unknown__" ? "Not named by Cloudflare" : r.dimensions.scriptName, requests: r.sum.requests, cpuMs: r.sum.cpuTimeUs / 1000, errors: r.sum.errors, daily: byDay?.get(r.dimensions.scriptName) || null })) : [],
+    scripts: scripts.ok ? scripts.value.map((r) => ({ name: workerName(r.dimensions.scriptName), requests: r.sum.requests, cpuMs: r.sum.cpuTimeUs / 1000, errors: r.sum.errors, daily: byDay?.get(r.dimensions.scriptName) || null })) : [],
     billing: billing ? { total: billing.total, currency: billing.currency, services: billing.services } : null,
     billingError: billingRes.ok ? null : billingRes.status === 401 || billingRes.status === 403 ? "Add Billing: Read to the token to show what Cloudflare has billed." : billingRes.error,
   };
@@ -373,4 +419,17 @@ export async function fetchDomains({ token, account, now = Date.now() }) {
     total, shown: zones.length, failed: failedDomains,
     domains: zones.map((z) => ({ name: z.name, plan: z.plan, ...(stats[z.id] || { requests: null, cached: 0, bytes: 0, threats: 0 }) })).sort((a, b) => (b.requests ?? -1) - (a.requests ?? -1) || a.name.localeCompare(b.name)),
   };
+}
+
+/** Workers and D1 databases that used far more than usual yesterday, for the daily alert check. */
+export async function fetchSpikes({ token, account, now = Date.now() }) {
+  const end = Math.floor(now / DAY_MS) * DAY_MS - 1;
+  const days = dayList(end - (USUAL_DAYS + 1) * DAY_MS + 1, end);
+  const vars = { account: account.id, from: `${days[0]}T00:00:00.000Z`, to: new Date(end).toISOString(), fromDay: days[0], toDay: days.at(-1) };
+  const [workers, databases] = await Promise.all([soft(rows(token, vars, ...WORKERS_BY_DAY)), soft(rows(token, vars, ...D1_BY_DAY))]);
+  const { spikes, missed } = activity([
+    { label: "Workers", kind: "Worker", idField: "scriptName", result: workers },
+    { label: "D1 databases", kind: "D1 database", idField: "databaseId", result: databases },
+  ], days, 1);
+  return { spikes, missed };
 }

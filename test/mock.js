@@ -48,6 +48,7 @@ export function mockFetch({ billing = "denied", deny = [], kept = KEPT, logsFrom
       if (deny.includes("graphql") || deny.includes(ds)) return Response.json({ data: null, errors: [{ message: "not authorized for that account" }] });
       let rows;
       if (query.includes("date scriptName")) rows = daysBetween(v.from, v.to).flatMap((d, i) => [["shop-api", 3.1e5, 2.6], ["image-resize", 1.2e5, 5.2], ["webhooks", 6.4e4, 1.1], ["cron-sync", 1.7e4, 9.8]].map(([n, r, c]) => ({ dimensions: { date: d, scriptName: n }, sum: { requests: wave(i, r), cpuTimeUs: wave(i, r) * c * (n === "image-resize" && i === 17 ? 6 : 1) * 1000 } })));
+      else if (ds === "d1AnalyticsAdaptiveGroups" && query.includes("date databaseId")) rows = daysBetween(v.from || v.fromDay, v.to || v.toDay).flatMap((d, i) => [[DB1, 28e6, 76_000], [DB2, 2.6e6, 8400]].map(([id, read, written]) => ({ dimensions: { date: d, databaseId: id }, sum: { rowsRead: wave(i, read), rowsWritten: wave(i, written) } })));
       else if (query.includes("scriptName")) rows = [["shop-api", 7.9e6, 2.6, 41], ["image-resize", 3.1e6, 5.2, 7], ["webhooks", 1.6e6, 1.1, 0], ["cron-sync", 4.2e5, 9.8, 3]].map(([n, r, c, e]) => ({ dimensions: { scriptName: n }, sum: { requests: r, cpuTimeUs: r * c * 1000, errors: e } }));
       else if (!/dimensions\{date|\{date transformations/.test(query)) rows = BY_RESOURCE[ds] || [];
       else rows = daysBetween(v.from || v.fromDay, v.to || v.toDay).flatMap((d, i) => (DS[ds] ? DS[ds](d, d < "2026-12-01" ? i * 0.8 : i).map((r) => older(d, r)) : []));

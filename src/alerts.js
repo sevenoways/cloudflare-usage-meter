@@ -6,8 +6,9 @@
 // day before, so something is reported on the one day it was crossed.
 //
 // The webhook address usually carries its own password, so it never appears in an error or a log.
-import { fetchForAlert, listAccounts } from "./cloudflare.js";
+import { fetchForAlert, fetchSpikes, listAccounts } from "./cloudflare.js";
 import { METERS, PLAN_FEE, computeMeter } from "./meters.js";
+import { METRICS } from "./spikes.js";
 
 const DAY = 86_400_000;
 const money = (v) => `$${v.toFixed(2)}`;
@@ -15,6 +16,10 @@ const shortDay = (ms) => new Date(ms).toLocaleDateString("en-GB", { day: "numeri
 const label = (m) => `${m.product} ${m.name.toLowerCase()}`;
 
 export class AlertError extends Error {}
+
+const amount = (v) => new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(v);
+/** One spike as a sentence. */
+export const spikeLine = (s) => `${s.kind} ${s.name}: ${amount(s.value)}${s.metric === "cpuMs" ? " ms of" : ""} ${METRICS[s.metric].name} on ${shortDay(Date.parse(s.date))}${s.usual ? `, about ${Math.round(s.value / s.usual)} times its usual day` : ""}.`;
 
 export function webhookUrl(value) {
   try {
@@ -74,7 +79,9 @@ async function read(env, now) {
   const fixed = env.ACCOUNT_ID && env.ACCOUNT_ID !== "auto" ? env.ACCOUNT_ID : null;
   if (fixed) accounts = accounts.filter((a) => a.id === fixed);
   if (!accounts[0]) throw new Error("The token cannot see that account.");
-  return { account: accounts[0], ...(await fetchForAlert({ token: env.CLOUDFLARE_API_TOKEN, account: accounts[0], billingDay: env.BILLING_DAY, now })) };
+  const token = env.CLOUDFLARE_API_TOKEN, account = accounts[0];
+  const [usage, recent] = await Promise.all([fetchForAlert({ token, account, billingDay: env.BILLING_DAY, now }), fetchSpikes({ token, account, now })]);
+  return { account, ...usage, ...recent };
 }
 
 /** Returns true when a message was sent. `test` sends one whatever the figures say. */
@@ -94,16 +101,20 @@ export async function runAlerts(env, now = Date.now(), { test = false } = {}) {
     return true;
   }
   const { found, total } = crossings(data, { plan, budget });
-  if (!test && !found.length) return false;
+  // A long run of busy Workers is cut to the five that would cost most, so the message stays readable.
+  const spikes = data.spikes.slice(0, 5).map(spikeLine);
+  if (data.spikes.length > 5) spikes.push(`${data.spikes.length - 5} more: open the dashboard.`);
+  if (!test && !found.length && !spikes.length) return false;
 
   const lines = [`Usage Meter: ${data.account.name}, cycle from ${shortDay(data.cycle.start)}, figures to the end of ${shortDay(data.end)} (UTC)`];
   if (test) {
     lines.push("This is a test. The webhook works.");
     if (plan === "paid") lines.push(`Estimated cost so far: ${money(total)}. ${budget ? `Alert budget: ${money(budget)}.` : "No alert budget: set ALERT_BUDGET to be told about one."}`);
   }
-  lines.push(...found.map((f) => `• ${f}`));
+  lines.push(...[...found, ...spikes].map((f) => `• ${f}`));
   const missed = METERS.filter((m) => data.failed[m.id]).map(label);
   if (missed.length) lines.push(`Not checked, because Cloudflare did not return them: ${missed.join(", ")}.`);
+  if (data.missed.length) lines.push(`Not checked for spikes: ${data.missed.map((m) => m.label).join(", ")}.`);
   await send(env, lines.join("\n"));
   return true;
 }

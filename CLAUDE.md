@@ -11,6 +11,7 @@ A single Cloudflare Worker plus static page showing usage and estimated cost for
 ## Layout
 - `src/meters.js`: allowances, prices, billing cycle and cost maths. The only place prices live
 - `src/cloudflare.js`: API and GraphQL calls. One `SOURCES` entry per dataset
+- `src/spikes.js`: unusual days and weekly changes, from daily figures. Pure functions
 - `src/alerts.js`: the daily webhook alert. The webhook address must never appear in an error or log
 - `src/index.js`: routes, password login or Cloudflare Access check, in-memory cache
 - `public/`: plain HTML, CSS and JS. No framework or build step
