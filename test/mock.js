@@ -44,15 +44,26 @@ export function mockFetch({ billing = "denied", deny = [], kept = KEPT, logsFrom
       const { query, variables: v } = JSON.parse(init.body);
       if (v.ids) return Response.json({ data: { viewer: { zones: v.ids.filter((id) => id !== "z4").map((id, i) => ({ zoneTag: id, rows: [{ sum: { requests: 900_000 / (i + 1) ** 2, cachedRequests: 610_000 / (i + 1) ** 2, bytes: 4.2e10 / (i + 1) ** 2, threats: 120 * (4 - i) } }] })) } }, errors: null });
       if (query.includes("settings{")) return Response.json({ data: { viewer: { accounts: [{ settings: Object.fromEntries([...query.matchAll(/(\w+)\{notOlderThan\}/g)].map(([, d]) => [d, { notOlderThan: (kept[d] || 90) * 86400 }])) }] } }, errors: null });
-      const ds = query.match(/rows:(\w+)/)[1];
+      const ds = query.match(/rows\d*:(\w+)/)[1];
+      // A long range arrives in pieces. Answer it as one range, so the invented figures do not depend on the split.
+      const parts = [...query.matchAll(/(rows\d*):\w+\(/g)].map(([, alias]) => alias);
+      const id = (i) => (parts.length > 1 ? i : "");
+      const span = { from: v[`from${id(0)}`], to: v[`to${id(parts.length - 1)}`], fromDay: v[`fromDay${id(0)}`], toDay: v[`toDay${id(parts.length - 1)}`] };
       if (deny.includes("graphql") || deny.includes(ds)) return Response.json({ data: null, errors: [{ message: "not authorized for that account" }] });
       let rows;
-      if (query.includes("date scriptName")) rows = daysBetween(v.from, v.to).flatMap((d, i) => [["shop-api", 3.1e5, 2.6], ["image-resize", 1.2e5, 5.2], ["webhooks", 6.4e4, 1.1], ["cron-sync", 1.7e4, 9.8]].map(([n, r, c]) => ({ dimensions: { date: d, scriptName: n }, sum: { requests: wave(i, r), cpuTimeUs: wave(i, r) * c * (n === "image-resize" && i === 17 ? 6 : 1) * 1000 } })));
-      else if (ds === "d1AnalyticsAdaptiveGroups" && query.includes("date databaseId")) rows = daysBetween(v.from || v.fromDay, v.to || v.toDay).flatMap((d, i) => [[DB1, 28e6, 76_000], [DB2, 2.6e6, 8400]].map(([id, read, written]) => ({ dimensions: { date: d, databaseId: id }, sum: { rowsRead: wave(i, read), rowsWritten: wave(i, written) } })));
+      if (query.includes("date scriptName")) rows = daysBetween(span.from, span.to).flatMap((d, i) => [["shop-api", 3.1e5, 2.6], ["image-resize", 1.2e5, 5.2], ["webhooks", 6.4e4, 1.1], ["cron-sync", 1.7e4, 9.8]].map(([n, r, c]) => ({ dimensions: { date: d, scriptName: n }, sum: { requests: wave(i, r), cpuTimeUs: wave(i, r) * c * (n === "image-resize" && i === 17 ? 6 : 1) * 1000 } })));
+      else if (ds === "d1AnalyticsAdaptiveGroups" && query.includes("date databaseId")) rows = daysBetween(span.from || span.fromDay, span.to || span.toDay).flatMap((d, i) => [[DB1, 28e6, 76_000], [DB2, 2.6e6, 8400]].map(([id, read, written]) => ({ dimensions: { date: d, databaseId: id }, sum: { rowsRead: wave(i, read), rowsWritten: wave(i, written) } })));
       else if (query.includes("scriptName")) rows = [["shop-api", 7.9e6, 2.6, 41], ["image-resize", 3.1e6, 5.2, 7], ["webhooks", 1.6e6, 1.1, 0], ["cron-sync", 4.2e5, 9.8, 3]].map(([n, r, c, e]) => ({ dimensions: { scriptName: n }, sum: { requests: r, cpuTimeUs: r * c * 1000, errors: e } }));
       else if (!/dimensions\{date|\{date transformations/.test(query)) rows = BY_RESOURCE[ds] || [];
-      else rows = daysBetween(v.from || v.fromDay, v.to || v.toDay).flatMap((d, i) => (DS[ds] ? DS[ds](d, d < "2026-12-01" ? i * 0.8 : i).map((r) => older(d, r)) : []));
-      return Response.json({ data: { viewer: { accounts: [{ rows }] } }, errors: null });
+      else rows = daysBetween(span.from || span.fromDay, span.to || span.toDay).flatMap((d, i) => (DS[ds] ? DS[ds](d, d < "2026-12-01" ? i * 0.8 : i).map((r) => older(d, r)) : []));
+      // Rows with a date go to the piece that asked for that day; rows without one go to the first.
+      const answer = Object.fromEntries(parts.map((alias, i) => [alias, rows.filter((r) => {
+        if (parts.length === 1) return true;
+        const date = r.dimensions?.date || r.date;
+        const from = v[`fromDay${i}`] || v[`from${i}`].slice(0, 10), to = v[`toDay${i}`] || v[`to${i}`].slice(0, 10);
+        return date ? date >= from && date <= to : i === 0;
+      })]));
+      return Response.json({ data: { viewer: { accounts: [answer] } }, errors: null });
     }
     return no();
   };

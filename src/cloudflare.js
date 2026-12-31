@@ -128,7 +128,7 @@ function dailyItems(kind, idField, result, days) {
 function activity(sources, days, lookback) {
   const items = [], missed = [];
   for (const { label, kind, idField, result } of sources) {
-    if (!result.ok || result.value.length >= MAX_ROWS) missed.push({ label, reason: result.ok ? "there are too many rows to read in one go" : result.error });
+    if (!result.ok || result.value.cut) missed.push({ label, reason: result.ok ? "there are too many rows to read in one go" : result.error });
     else items.push(...dailyItems(kind, idField, result.value, days));
   }
   return { spikes: findSpikes(items, days, lookback), changes: weekChanges(items), missed, enoughHistory: items.some((x) => x.values.slice(-lookback - USUAL_DAYS, -lookback).filter(Boolean).length >= 7) };
@@ -174,18 +174,55 @@ export function fillStock(points, days) {
   return total;
 }
 
-export function gqlFor(ds, filter, fields, extra = "") {
-  const vars = filter === T ? "$from:Time!,$to:Time!" : "$fromDay:Date!,$toDay:Date!";
-  return `query($account:string!,${vars}){viewer{accounts(filter:{accountTag:$account}){rows:${ds}(limit:${MAX_ROWS}${extra},filter:{${filter}}){${fields}}}}}`;
+export function gqlFor(ds, filter, fields, extra = "", count = 1) {
+  const ids = count > 1 ? [...Array(count).keys()] : [""];
+  const [a, b, type] = filter === T ? ["from", "to", "Time"] : ["fromDay", "toDay", "Date"];
+  const vars = ids.map((i) => `$${a}${i}:${type}!,$${b}${i}:${type}!`).join(",");
+  const nodes = ids.map((i) => `rows${i}:${ds}(limit:${MAX_ROWS}${extra},filter:{${filter.replace(/\$\w+/g, `$&${i}`)}}){${fields}}`).join(" ");
+  return `query($account:string!,${vars}){viewer{accounts(filter:{accountTag:$account}){${nodes}}}}`;
 }
 
-async function rows(token, vars, ds, filter, fields, extra) {
-  const { account, from, to, fromDay, toDay } = vars;
-  const variables = filter === T ? { account, from, to } : { account, fromDay, toDay };
-  const r = await cf(token, "/graphql", { query: gqlFor(ds, filter, fields, extra), variables });
+// Cloudflare estimates these figures from samples, and samples a long range more coarsely: asked for three
+// weeks at once, D1 rows read came back at under half what the same days gave two weeks at a time.
+const PIECE_DAYS = 14;
+
+function pieces({ from, to, fromDay, toDay }) {
+  const days = dayList(Date.parse(fromDay), Date.parse(toDay));
+  const out = [];
+  for (let i = 0; i < days.length; i += PIECE_DAYS) {
+    const first = days[i], last = i + PIECE_DAYS >= days.length;
+    const end = days[Math.min(i + PIECE_DAYS, days.length) - 1];
+    out.push({ fromDay: first, toDay: end, from: i ? `${first}T00:00:00.000Z` : from, to: last ? to : `${end}T23:59:59.999Z` });
+  }
+  return out;
+}
+
+// A long range is asked for in pieces, all in one request, so it costs no more of the subrequest limit.
+// Rows from the pieces come back in one list: without a date in the grouping, a name can appear once per piece.
+// `cut` says that a piece reached the row limit. `whole` is for a total that must not be split.
+async function rows(token, vars, ds, filter, fields, extra = "", whole = false) {
+  const parts = whole ? [vars] : pieces(vars);
+  const id = (i) => (parts.length > 1 ? i : "");
+  const keys = filter === T ? ["from", "to"] : ["fromDay", "toDay"];
+  const variables = { account: vars.account };
+  parts.forEach((p, i) => keys.forEach((k) => { variables[k + id(i)] = p[k]; }));
+  const r = await cf(token, "/graphql", { query: gqlFor(ds, filter, fields, extra, parts.length), variables });
   const acct = r.data?.viewer?.accounts?.[0];
   if (!acct) throw new ApiError("The token cannot read analytics for this account", 403);
-  return acct.rows || [];
+  const lists = parts.map((_, i) => acct[`rows${id(i)}`] || []);
+  return Object.assign(lists.flat(), { cut: lists.some((l) => l.length >= MAX_ROWS) });
+}
+
+// The Workers table, busiest first, with the pieces of a long cycle added together.
+function scriptTotals(result) {
+  const found = new Map();
+  for (const r of result) {
+    const name = r.dimensions.scriptName;
+    if (!found.has(name)) found.set(name, { name, requests: 0, cpuTimeUs: 0, errors: 0 });
+    const s = found.get(name);
+    for (const k of ["requests", "cpuTimeUs", "errors"]) s[k] += r.sum[k];
+  }
+  return [...found.values()].sort((a, b) => b.requests - a.requests);
 }
 
 const soft = async (p) => { try { return { ok: true, value: await p }; } catch (e) { return { ok: false, error: e.message, status: e.status }; } };
@@ -253,13 +290,13 @@ async function collect({ token, account, start, end, skip = () => "" }) {
       const why = skip(src.ds);
       // Calendar-month figures are asked for from the 1st, whatever day the billing cycle starts.
       const range = src.month ? { ...vars, fromDay: isoDay(cycleFor(end, 1).start) } : vars;
-      const r = why ? { ok: false, error: why } : await soft(rows(token, range, src.ds, src.f, src.q));
+      const r = why ? { ok: false, error: why } : await soft(rows(token, range, src.ds, src.f, src.q, "", src.month));
       if (!r.ok) {
         if (src.label) warnings.push(`${src.label}: ${r.error}`);
         else for (const id of src.ids) failed[id] = r.error;
         return;
       }
-      if (r.value.length >= MAX_ROWS) warnings.push(`${src.ds} returned the maximum number of rows, so it may read low.`);
+      if (r.value.cut) warnings.push(`${src.ds} returned the maximum number of rows, so it may read low.`);
       if (src.map) return r.value.forEach((x) => src.map(x, series));
       const byMeter = {};
       for (const x of r.value) {
@@ -300,13 +337,13 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
   const meters = METERS.filter((m) => !failed[m.id]).map((m) => computeMeter(m, series[m.id], now, m.calendar ? cycleFor(now, 1) : cycle));
   const byResource = BREAKDOWNS.map((b, i) => {
     if (!resources[i].ok) warnings.push(`${b.label}: ${resources[i].error}`);
-    else if (resources[i].value.length >= MAX_ROWS) warnings.push(`${b.label} returned the maximum number of rows, so it may read low.`);
+    else if (resources[i].value.cut) warnings.push(`${b.label} returned the maximum number of rows, so it may read low.`);
     return breakdown(b, resources[i], stock, failed, days);
   }).filter((r) => r.total);
   // Day by day per Worker. A cut-off answer would show missing days as quiet ones, so it is left out whole.
   let byDay = null;
   if (!scriptDays.ok) warnings.push(`Workers by day: ${scriptDays.error}`);
-  else if (scriptDays.value.length >= MAX_ROWS) warnings.push("Workers by day is left out: there are too many rows to read in one go.");
+  else if (scriptDays.value.cut) warnings.push("Workers by day is left out: there are too many rows to read in one go.");
   else {
     byDay = new Map();
     for (const r of scriptDays.value) {
@@ -329,7 +366,7 @@ export async function fetchUsage({ token, accounts, account, billingDay, now = D
     meters,
     unavailable: METERS.filter((m) => failed[m.id]).map((m) => ({ name: `${m.product} ${m.name.toLowerCase()}`, reason: failed[m.id] })),
     warnings, notMeasured: NOT_MEASURED, version: pkg.version, resources: byResource,
-    scripts: scripts.ok ? scripts.value.map((r) => ({ name: workerName(r.dimensions.scriptName), requests: r.sum.requests, cpuMs: r.sum.cpuTimeUs / 1000, errors: r.sum.errors, daily: byDay?.get(r.dimensions.scriptName) || null })) : [],
+    scripts: scripts.ok ? scriptTotals(scripts.value).map((s) => ({ name: workerName(s.name), requests: s.requests, cpuMs: s.cpuTimeUs / 1000, errors: s.errors, daily: byDay?.get(s.name) || null })) : [],
     billing: billing ? { total: billing.total, currency: billing.currency, services: billing.services } : null,
     billingError: billingRes.ok ? null : billingRes.status === 401 || billingRes.status === 403 ? "Add Billing: Read to the token to show what Cloudflare has billed." : billingRes.error,
   };

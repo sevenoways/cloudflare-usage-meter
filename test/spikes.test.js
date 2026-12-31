@@ -51,10 +51,33 @@ test("the daily alert names a Worker that spiked yesterday, once", async () => {
     .map((date) => ({ dimensions: { date, scriptName: "<runaway>" }, sum: { requests: 1000, cpuTimeUs: (date === "2026-12-24" ? 9e6 : 2e5) * 1000 } }));
   globalThis.fetch = async (url, init) => {
     if (String(url) === HOOK) return sent.push(JSON.parse(init.body).text), new Response("");
-    if (String(init?.body).includes("date scriptName")) return Response.json({ data: { viewer: { accounts: [{ rows }] } }, errors: null });
+    if (String(init?.body).includes("date scriptName")) return Response.json({ data: { viewer: { accounts: [{ rows0: rows }] } }, errors: null });
     return mock(url, init);
   };
   const env = { CLOUDFLARE_API_TOKEN: "x", ALERT_WEBHOOK: HOOK, BILLING_DAY: "1" };
   await runAlerts(env, Date.parse("2026-12-25T06:00:00Z"));
   assert.match(sent[0], /Worker &lt;runaway&gt;: 9M ms of CPU time on 24 Dec, about 45 times its usual day\./);
+});
+test("a long range is asked for two weeks at a time, in one request, and added up", async () => {
+  const mock = mockFetch(), asked = [];
+  globalThis.fetch = async (url, init) => {
+    const { query = "", variables = {} } = init?.body ? JSON.parse(init.body) : {};
+    if (query.includes("account")) asked.push(variables);
+    // Cloudflare groups each piece on its own, so a Worker comes back once per piece.
+    if (query.includes("dimensions{scriptName}")) {
+      const answer = Object.fromEntries(["rows0", "rows1"].map((alias, i) => [alias, [{ dimensions: { scriptName: "w" }, sum: { requests: i + 1, cpuTimeUs: 1000, errors: i } }]]));
+      return Response.json({ data: { viewer: { accounts: [answer] } }, errors: null });
+    }
+    return mock(url, init);
+  };
+  const d = await fetchUsage({ token: "x", accounts: [account], account, billingDay: 1, now });
+  for (const v of asked) {
+    for (const [key, from] of Object.entries(v)) {
+      const to = key.startsWith("from") && v[key.replace("from", "to")];
+      // Calendar-month totals are asked for whole.
+      if (to && !(Date.parse(to) - Date.parse(from) < 14 * 86_400_000)) assert.equal(from, "2026-12-01", `${from} to ${to}`);
+    }
+  }
+  assert.ok(asked.some((v) => v.fromDay1 === "2026-12-15"), "the second piece starts where the first ends");
+  assert.deepEqual(d.scripts.map((w) => [w.name, w.requests, w.cpuMs, w.errors]), [["w", 3, 2, 1]]);
 });

@@ -25,6 +25,7 @@ A single Cloudflare Worker plus static page showing usage and estimated cost for
 - Escape every API value with `esc()` before it goes into HTML
 - `/api/usage` and `/api/domains` must each stay under 50 subrequests, the Workers Free limit
 - GraphQL accepts 10 zones per query; 25 was refused
+- Ask for analytics over at most 14 days per query node (`rows()` does this). Longer ranges are sampled coarsely and can be far off
 - Check prices against developers.cloudflare.com before changing them, and update the "checked on" dates in `meters.js` and the README
 - No KV, D1 or other bindings without a strong reason: each adds an install step that can fail. `LOGIN_LIMITER` (rate limiting) is config only, with nothing to create
 - This repo is public. Keep real account IDs, domains and usage figures out of code, tests, docs and screenshots
